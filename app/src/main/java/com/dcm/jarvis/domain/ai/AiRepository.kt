@@ -9,11 +9,14 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.flow.first
 
 object NetworkUtils {
     fun isOnline(context: Context): Boolean {
@@ -34,6 +37,13 @@ internal object Http {
         .build()
 
     val json = "application/json; charset=utf-8".toMediaType()
+
+    /** Convierte el cuerpo de la respuesta en JSON; si no lo es, lanza un error legible. */
+    fun parse(raw: String): JSONObject = try {
+        JSONObject(raw)
+    } catch (e: JSONException) {
+        throw AiException("El proveedor devolvió una respuesta que no es JSON. Revisa la dirección base y el modelo en Ajustes.")
+    }
 
     fun postJson(url: String, body: String, headers: Map<String, String> = emptyMap()): String {
         val builder = Request.Builder().url(url).post(body.toRequestBody(json))
@@ -79,7 +89,7 @@ class AiRepository(
         systemPrompt: String,
         useVisionModel: Boolean = false,
         imageTurn: ChatTurn? = null
-    ): String {
+    ): String = withContext(Dispatchers.IO) {
         val current = settings.first()
         if (!NetworkUtils.isOnline(context)) {
             throw AiException("No hay conexión a Internet. Revisa tu red o usa los comandos locales del teléfono.")
@@ -98,7 +108,7 @@ class AiRepository(
         var lastError: AiException? = null
         repeat(2) { attempt ->
             try {
-                return when (config.provider) {
+                return@withContext when (config.provider) {
                     AiProviderId.OPENAI_COMPATIBLE -> OpenAiCompatibleProvider.complete(config, systemPrompt, turns)
                     AiProviderId.GEMINI -> GeminiProvider.complete(config, systemPrompt, turns)
                 }
@@ -159,7 +169,7 @@ private object OpenAiCompatibleProvider {
             body = body.toString(),
             headers = mapOf("Authorization" to "Bearer ${config.apiKey}")
         )
-        val root = JSONObject(raw)
+        val root = Http.parse(raw)
         val content = root.optJSONArray("choices")?.optJSONObject(0)
             ?.optJSONObject("message")?.opt("content")
         val text = when (content) {
@@ -209,7 +219,7 @@ private object GeminiProvider {
             body = body.toString(),
             headers = mapOf("x-goog-api-key" to config.apiKey)
         )
-        val root = JSONObject(raw)
+        val root = Http.parse(raw)
         val parts = root.optJSONArray("candidates")?.optJSONObject(0)
             ?.optJSONObject("content")?.optJSONArray("parts") ?: JSONArray()
         val text = buildString {

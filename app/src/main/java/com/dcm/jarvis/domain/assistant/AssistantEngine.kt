@@ -25,6 +25,7 @@ import com.dcm.jarvis.system.device.LocationProvider
 import com.dcm.jarvis.system.device.PlaceFix
 import com.dcm.jarvis.system.speech.SpeechRecognizerManager
 import com.dcm.jarvis.system.speech.TtsManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -175,7 +176,24 @@ class AssistantEngine(
         val clean = text.trim()
         if (clean.isEmpty()) return
         generationJob?.cancel()
-        generationJob = scope.launch { handleInput(clean, fromVoice = false) }
+        generationJob = launchSafe { handleInput(clean, fromVoice = false) }
+    }
+
+    /**
+     * Lanza una tarea del asistente sin que un fallo inesperado cierre la app:
+     * cualquier error se muestra como mensaje del asistente.
+     */
+    private fun launchSafe(block: suspend () -> Unit): Job = scope.launch {
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            val message = failure.message?.takeIf { it.isNotBlank() }
+                ?: "Ocurrió un error inesperado, pero JARVIS sigue en línea."
+            update { it.copy(phase = AssistantPhase.ERROR, busy = false, pending = null, error = message, statusDetail = "Error") }
+            runCatching { appendAssistant(message, isError = true) }
+        }
     }
 
     fun startListening(continuous: Boolean = false) {
@@ -292,7 +310,7 @@ class AssistantEngine(
 
     fun analyzeImage(imageBase64: String, mimeType: String, previewUri: String?, prompt: String) {
         generationJob?.cancel()
-        generationJob = scope.launch {
+        generationJob = launchSafe {
             update {
                 it.copy(
                     phase = AssistantPhase.THINKING,
@@ -474,9 +492,11 @@ class AssistantEngine(
         }
         if (settings.saveHistory) {
             scope.launch {
-                withContext(Dispatchers.IO) {
-                    val id = _state.value.conversationId.takeIf { it > 0 } ?: conversations.ensureConversation()
-                    conversations.append(id, role, text, imageUri)
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        val id = _state.value.conversationId.takeIf { it > 0 } ?: conversations.ensureConversation()
+                        conversations.append(id, role, text, imageUri)
+                    }
                 }
             }
         }
@@ -618,7 +638,7 @@ class AssistantEngine(
             speechActive = false
             update { it.copy(amplitude = 0f, transcript = text) }
             generationJob?.cancel()
-            generationJob = scope.launch { handleInput(text, fromVoice = true) }
+            generationJob = launchSafe { handleInput(text, fromVoice = true) }
         }
 
         override fun onError(message: String, recoverable: Boolean) {
