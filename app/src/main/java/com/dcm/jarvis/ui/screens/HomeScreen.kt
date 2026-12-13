@@ -2,6 +2,9 @@ package com.dcm.jarvis.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -111,11 +114,11 @@ fun HomeScreen(vm: JarvisViewModel, onNavigate: (String) -> Unit) {
     Box(Modifier.fillMaxSize()) {
         StarField(time = time)
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val wide = maxWidth >= 720.dp
-            if (wide) {
-                WideHome(vm, state, clock, onNavigate)
-            } else {
-                CompactHome(vm, state, clock, onNavigate, maxHeight)
+            val wide = maxWidth >= 720.dp && maxHeight >= 600.dp
+            when {
+                wide -> WideHome(vm, state, clock, onNavigate)
+                maxHeight < 560.dp -> ShortHome(vm, state, clock, onNavigate)
+                else -> CompactHome(vm, state, clock, onNavigate, maxHeight)
             }
         }
     }
@@ -162,6 +165,58 @@ private fun CompactHome(
                     onTap = { if (state.phase == AssistantPhase.LISTENING) vm.stopListening() else vm.listen() }
                 )
             }
+        }
+
+        CoreCaption(state)
+        Spacer(Modifier.height(Spacing.sm))
+        PrimaryAction(vm, state, Modifier.align(Alignment.CenterHorizontally))
+        if (hasTranscriptContent(state)) {
+            Spacer(Modifier.height(Spacing.sm))
+            TranscriptPreview(state, onOpenChat = { onNavigate("chat") })
+        }
+        Spacer(Modifier.height(Spacing.sm))
+        CommandBar(vm, state)
+    }
+}
+
+@Composable
+private fun ShortHome(
+    vm: JarvisViewModel,
+    state: AssistantUiState,
+    clock: LocalDateTime,
+    onNavigate: (String) -> Unit
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(start = Spacing.lg, end = 76.dp, top = Spacing.sm, bottom = Spacing.md)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            BrandMark()
+            Spacer(Modifier.weight(1f))
+            StatusPill(state.phase)
+        }
+
+        Spacer(Modifier.height(Spacing.md))
+        HomeHero(compact = true, showBody = false)
+        Spacer(Modifier.height(Spacing.sm))
+        ClockBlock(clock)
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(208.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            HoloCore(
+                phase = state.phase,
+                amplitude = state.amplitude,
+                modifier = Modifier.size(200.dp),
+                onTap = { if (state.phase == AssistantPhase.LISTENING) vm.stopListening() else vm.listen() }
+            )
         }
 
         CoreCaption(state)
