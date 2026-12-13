@@ -25,6 +25,7 @@ import org.vosk.Model
 import org.vosk.Recognizer
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Motor de palabra clave 100 % local: un reconocedor de voz pequeño (Vosk)
@@ -40,6 +41,7 @@ class VoskWakeWordEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private val wanted = AtomicBoolean(false)
+    private val session = AtomicInteger(0)
     private val modelManager = WakeModelManager(context)
 
     private val _state = MutableStateFlow(
@@ -54,11 +56,18 @@ class VoskWakeWordEngine(
             _state.value = _state.value.copy(sensitivity = sensitivity)
             return
         }
-        scope.launch { runLoop(sensitivity) }
+        scope.launch { runLoop(sensitivity, session.incrementAndGet()) }
+    }
+
+    override fun retry() {
+        val sensitivity = _state.value.sensitivity
+        wanted.set(true)
+        scope.launch { runLoop(sensitivity, session.incrementAndGet()) }
     }
 
     override fun stop() {
         wanted.set(false)
+        session.incrementAndGet()
         publish(WakeEngineState.STOPPED, "Escucha por palabra clave desactivada")
     }
 
@@ -67,14 +76,15 @@ class VoskWakeWordEngine(
         scope.cancel()
     }
 
-    private suspend fun runLoop(sensitivity: Float) = mutex.withLock {
+    private suspend fun runLoop(sensitivity: Float, take: Int) = mutex.withLock {
+        if (take != session.get()) return@withLock
         publish(WakeEngineState.STARTING, "Preparando el motor local…", sensitivity)
         if (!hasMicPermission()) {
             publish(WakeEngineState.MIC_ERROR, "Falta el permiso de micrófono", sensitivity)
             return@withLock
         }
         val modelFile = prepareModel(sensitivity)
-        if (modelFile == null || !wanted.get()) return@withLock
+        if (modelFile == null || !wanted.get() || take != session.get()) return@withLock
 
         var model: Model? = null
         var recognizer: Recognizer? = null
@@ -93,7 +103,7 @@ class VoskWakeWordEngine(
 
             val buffer = ShortArray(BUFFER_FRAMES)
             var lastWakeAt = 0L
-            while (wanted.get()) {
+            while (wanted.get() && take == session.get()) {
                 val read = record.read(buffer, 0, buffer.size)
                 if (read <= 0) continue
                 val accepted = recognizer.acceptWaveForm(buffer, read)
@@ -138,11 +148,13 @@ class VoskWakeWordEngine(
             )
         }
         if (model == null) {
-            publish(
-                WakeEngineState.MODEL_MISSING,
-                "No se pudo descargar el modelo de voz; revisa la conexión y vuelve a activar la escucha",
-                sensitivity
-            )
+            val reason = modelManager.lastFailure
+            val detail = if (reason != null) {
+                "No se pudo descargar el modelo de voz: $reason. Pulsa «Reintentar descarga»."
+            } else {
+                "No se pudo preparar el modelo de voz. Pulsa «Reintentar descarga»."
+            }
+            publish(WakeEngineState.MODEL_MISSING, detail, sensitivity)
         }
         return model
     }

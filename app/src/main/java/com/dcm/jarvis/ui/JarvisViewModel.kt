@@ -131,6 +131,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun retryWakeModel() {
+        viewModelScope.launch {
+            engine.retryWakeModel()
+        }
+    }
+
     fun setWakeSensitivity(value: Float) =
         viewModelScope.launch { container.settingsRepository.setWakeSensitivity(value) }
 

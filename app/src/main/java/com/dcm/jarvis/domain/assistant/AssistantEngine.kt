@@ -339,6 +339,23 @@ class AssistantEngine(
         return true
     }
 
+    /** Reintenta preparar el modelo local (por ejemplo tras un fallo de descarga). */
+    fun retryWakeModel(): Boolean {
+        if (!hasMicPermission()) {
+            _events.tryEmit(UiEvent.Message("Concede el permiso de micrófono para preparar el motor local."))
+            update { it.copy(wakeDetail = "Falta el permiso de micrófono") }
+            return false
+        }
+        wakeRequested = true
+        restartJob?.cancel()
+        tts.stop()
+        waitingForTts = false
+        wakeAckPending = false
+        update { it.copy(wakeRequested = true, statusDetail = "Preparando el motor local…") }
+        wake.retry()
+        return true
+    }
+
     fun stopWakeListening() {
         wakeRequested = false
         wakeCapture = false

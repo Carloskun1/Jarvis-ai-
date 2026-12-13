@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -326,7 +327,8 @@ fun SettingsScreen(
                             detail = assistant.wakeDetail,
                             enabled = settings.wakeWordEnabled,
                             micLevel = assistant.micLevel,
-                            micTesting = assistant.micTestActive
+                            micTesting = assistant.micTestActive,
+                            onRetry = { viewModel.retryWakeModel() }
                         )
                         Spacer(Modifier.height(Spacing.sm))
                         SettingRow(
@@ -513,7 +515,8 @@ private fun WakeStatusBanner(
     detail: String,
     enabled: Boolean,
     micLevel: Float,
-    micTesting: Boolean
+    micTesting: Boolean,
+    onRetry: () -> Unit
 ) {
     val statusLabel: String
     val statusColor: Color
@@ -579,6 +582,15 @@ private fun WakeStatusBanner(
             style = MaterialTheme.typography.bodyMedium,
             color = JarvisPalette.TextSecondary
         )
+        if (state == WakeEngineState.MODEL_MISSING && enabled) {
+            TextButton(onClick = onRetry, contentPadding = PaddingValues(0.dp)) {
+                Text(
+                    "Reintentar descarga",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = JarvisPalette.Accent
+                )
+            }
+        }
         if (micTesting) {
             Spacer(Modifier.height(Spacing.sm))
             Box(

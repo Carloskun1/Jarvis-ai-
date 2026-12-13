@@ -47,6 +47,9 @@ interface WakeWordEngine {
      */
     fun start(sensitivity: Float)
 
+    /** Vuelve a preparar el modelo tras un fallo, sin cambiar el ajuste del usuario. */
+    fun retry()
+
     /** Detiene el motor y libera el micrófono. Es seguro llamarlo siempre. */
     fun stop()
 
