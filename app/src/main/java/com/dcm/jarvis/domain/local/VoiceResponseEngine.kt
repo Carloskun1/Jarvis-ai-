@@ -16,6 +16,14 @@ object VoiceResponseEngine {
     const val NO_INTERNET = "No tengo conexión a Internet"
     const val LISTENING_OFF = "Modo de escucha desactivado"
     const val LISTENING_ON = "Modo de escucha activado"
+    const val NEXT_TRACK = "Siguiente canción"
+    const val PREVIOUS_TRACK = "Canción anterior"
+    const val MUSIC_PAUSED = "Música en pausa"
+    const val MUSIC_STOPPED = "Música detenida"
+    const val MUSIC_RESUMED = "Reanudando la música"
+    const val MUSIC_MUTED = "Música silenciada"
+    const val VOLUME_RESTORED = "Volumen restaurado"
+    const val VOLUME_MAX = "Volumen al máximo"
 
     fun battery(level: Int?): String =
         if (level != null && level in 0..100) "La batería está al $level por ciento"
@@ -35,6 +43,14 @@ object VoiceResponseEngine {
         LocalCommand.StartListening -> LISTENING_ON
         LocalCommand.StopListening -> LISTENING_OFF
         LocalCommand.Unknown -> NOT_UNDERSTOOD
+        LocalCommand.NextTrack -> if (success) NEXT_TRACK else null
+        LocalCommand.PreviousTrack -> if (success) PREVIOUS_TRACK else null
+        LocalCommand.PauseMusic -> if (success) MUSIC_PAUSED else null
+        LocalCommand.ResumeMusic -> if (success) MUSIC_RESUMED else null
+        LocalCommand.StopMusic -> if (success) MUSIC_STOPPED else null
+        LocalCommand.MuteMusic -> if (success) MUSIC_MUTED else null
+        LocalCommand.RestoreVolume -> if (success) VOLUME_RESTORED else null
+        LocalCommand.MaxVolume -> if (success) VOLUME_MAX else null
         else -> null
     }
 }

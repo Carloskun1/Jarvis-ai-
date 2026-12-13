@@ -8,6 +8,9 @@ import android.net.Uri
 import androidx.core.content.ContextCompat
 import com.dcm.jarvis.domain.local.LocalCommand
 import com.dcm.jarvis.domain.local.VoiceResponseEngine
+import com.dcm.jarvis.domain.media.MediaControlAction
+import com.dcm.jarvis.system.audio.MusicVolumeController
+import com.dcm.jarvis.system.media.MediaSessionController
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -31,6 +34,8 @@ class AndroidActionManager(
     private val locationProvider: LocationProvider,
     private val appLauncher: AppLauncher,
     private val mediaLauncher: MediaLauncher,
+    private val mediaSessions: MediaSessionController,
+    private val musicVolume: MusicVolumeController,
     private val systemStatus: SystemStatus
 ) {
 
@@ -52,26 +57,65 @@ class AndroidActionManager(
             else LocalActionOutcome("No encontré una app de música para reproducir.", false)
         }
 
-        LocalCommand.PauseMusic -> {
-            if (mediaLauncher.pauseMusic()) LocalActionOutcome("Música en pausa.", true)
-            else LocalActionOutcome("No pude controlar el reproductor de música.", false)
-        }
-
-        LocalCommand.ResumeMusic -> {
-            if (mediaLauncher.resumeMusic()) {
-                LocalActionOutcome("Envié la orden de reproducción al reproductor activo.", true)
+        LocalCommand.PauseMusic -> when (val result = mediaSessions.execute(MediaControlAction.PAUSE)) {
+            is MediaSessionController.Result.Done,
+            is MediaSessionController.Result.Unsupported -> mediaOutcome(result, MediaControlAction.PAUSE)
+            else -> if (mediaLauncher.pauseMusic()) {
+                LocalActionOutcome("Música en pausa.", true)
             } else {
-                LocalActionOutcome("No pude controlar el reproductor de música.", false)
+                mediaOutcome(result, MediaControlAction.PAUSE)
             }
         }
 
+        LocalCommand.ResumeMusic -> when (val result = mediaSessions.execute(MediaControlAction.PLAY)) {
+            is MediaSessionController.Result.Done,
+            is MediaSessionController.Result.Unsupported -> mediaOutcome(result, MediaControlAction.PLAY)
+            else -> if (mediaLauncher.resumeMusic()) {
+                LocalActionOutcome("Envié la orden de reproducción al reproductor activo.", true)
+            } else {
+                mediaOutcome(result, MediaControlAction.PLAY)
+            }
+        }
+
+        LocalCommand.NextTrack -> mediaOutcome(
+            mediaSessions.execute(MediaControlAction.NEXT),
+            MediaControlAction.NEXT
+        )
+
+        LocalCommand.PreviousTrack -> mediaOutcome(
+            mediaSessions.execute(MediaControlAction.PREVIOUS),
+            MediaControlAction.PREVIOUS
+        )
+
+        LocalCommand.StopMusic -> mediaOutcome(
+            mediaSessions.execute(MediaControlAction.STOP),
+            MediaControlAction.STOP
+        )
+
+        LocalCommand.MuteMusic -> when (val level = musicVolume.mute()) {
+            null -> LocalActionOutcome("No pude silenciar la música.", false)
+            else -> LocalActionOutcome("Música silenciada. Di «restaura el volumen» para recuperarlo.", true)
+        }
+
+        LocalCommand.RestoreVolume -> when (val restored = musicVolume.restore()) {
+            is MusicVolumeController.Restore.Restored ->
+                LocalActionOutcome("Volumen multimedia restaurado al ${restored.percent}%.", true)
+            MusicVolumeController.Restore.Unavailable ->
+                LocalActionOutcome("No pude restaurar el volumen multimedia.", false)
+        }
+
+        LocalCommand.MaxVolume -> when (val level = musicVolume.raiseToMax()) {
+            null -> LocalActionOutcome("No pude subir el volumen multimedia.", false)
+            else -> LocalActionOutcome("Volumen multimedia al máximo (${musicVolume.percent(level)}%).", true)
+        }
+
         is LocalCommand.AdjustVolume -> {
-            val level = mediaLauncher.adjustVolume(command.raise)
-            if (level == null) {
+            val percent = mediaLauncher.adjustVolume(command.raise)
+            if (percent == null) {
                 LocalActionOutcome("No pude cambiar el volumen multimedia.", false)
             } else {
                 val direction = if (command.raise) "Subí" else "Bajé"
-                LocalActionOutcome("$direction el volumen multimedia al $level%.", true)
+                LocalActionOutcome("$direction el volumen multimedia al $percent%.", true)
             }
         }
 
@@ -155,6 +199,65 @@ class AndroidActionManager(
         LocalCommand.StopListening -> LocalActionOutcome("El modo de escucha lo controla JARVIS.", false)
 
         LocalCommand.Unknown -> LocalActionOutcome("", false)
+    }
+
+    /**
+     * Traduce el resultado real de la sesión multimedia a una frase honesta:
+     * solo se confirma la acción cuando el reproductor la declara.
+     */
+    private fun mediaOutcome(
+        result: MediaSessionController.Result,
+        action: MediaControlAction
+    ): LocalActionOutcome = when (result) {
+        is MediaSessionController.Result.Done ->
+            if (result.exact) {
+                LocalActionOutcome("${applied(action, result.label)}.", true)
+            } else {
+                LocalActionOutcome(
+                    "Envié ${requested(action)} a ${result.label}, pero su reproductor no confirma esa acción.",
+                    true
+                )
+            }
+
+        is MediaSessionController.Result.Unsupported -> LocalActionOutcome(
+            "${result.label} no permite ${requested(action)} desde otra aplicación.",
+            false
+        )
+
+        is MediaSessionController.Result.SystemKey ->
+            if (result.sent) {
+                LocalActionOutcome(
+                    "Envié ${requested(action)} como tecla multimedia del sistema; no puedo confirmar qué aplicación la recibió. " +
+                        "Concede el acceso a notificaciones para verlo con certeza.",
+                    true
+                )
+            } else {
+                LocalActionOutcome("No pude enviar la orden multimedia.", false)
+            }
+
+        MediaSessionController.Result.NoSession -> LocalActionOutcome(
+            "No hay ningún reproductor activo. Pon música y vuelve a pedirlo.",
+            false
+        )
+
+        MediaSessionController.Result.Failed ->
+            LocalActionOutcome("No pude controlar el reproductor multimedia.", false)
+    }
+
+    private fun applied(action: MediaControlAction, label: String): String = when (action) {
+        MediaControlAction.NEXT -> "Siguiente canción en $label"
+        MediaControlAction.PREVIOUS -> "Canción anterior en $label"
+        MediaControlAction.PAUSE -> "Música en pausa en $label"
+        MediaControlAction.PLAY -> "Música reanudada en $label"
+        MediaControlAction.STOP -> "Música detenida en $label"
+    }
+
+    private fun requested(action: MediaControlAction): String = when (action) {
+        MediaControlAction.NEXT -> "la orden de siguiente canción"
+        MediaControlAction.PREVIOUS -> "la orden de canción anterior"
+        MediaControlAction.PAUSE -> "la pausa"
+        MediaControlAction.PLAY -> "la reproducción"
+        MediaControlAction.STOP -> "la parada de la música"
     }
 
     private fun call(rawName: String): LocalActionOutcome {

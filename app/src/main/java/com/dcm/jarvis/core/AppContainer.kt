@@ -12,10 +12,13 @@ import com.dcm.jarvis.system.device.AppLauncher
 import com.dcm.jarvis.system.device.ContactResolver
 import com.dcm.jarvis.system.device.LocationProvider
 import com.dcm.jarvis.system.device.MediaLauncher
+import com.dcm.jarvis.system.device.ScreenAwakener
 import com.dcm.jarvis.system.device.SystemStatus
 import com.dcm.jarvis.system.device.TorchController
 import com.dcm.jarvis.system.audio.AudioFocusController
 import com.dcm.jarvis.system.audio.MicLevelMeter
+import com.dcm.jarvis.system.audio.MusicVolumeController
+import com.dcm.jarvis.system.media.MediaSessionController
 import com.dcm.jarvis.system.speech.SpeechRecognizerManager
 import com.dcm.jarvis.system.speech.TtsManager
 import com.dcm.jarvis.system.wake.VoskWakeWordEngine
@@ -43,9 +46,15 @@ class AppContainer(context: Context) {
     val appLauncher: AppLauncher by lazy { AppLauncher(appContext) }
     val mediaLauncher: MediaLauncher by lazy { MediaLauncher(appContext) }
     val systemStatus: SystemStatus by lazy { SystemStatus(appContext) }
+    val mediaSessions: MediaSessionController by lazy { MediaSessionController(appContext) }
+    val musicVolume: MusicVolumeController by lazy { MusicVolumeController(appContext) }
+    val screenAwakener: ScreenAwakener by lazy { ScreenAwakener(appContext) }
 
     val actions: AndroidActionManager by lazy {
-        AndroidActionManager(appContext, torch, contacts, locationProvider, appLauncher, mediaLauncher, systemStatus)
+        AndroidActionManager(
+            appContext, torch, contacts, locationProvider, appLauncher,
+            mediaLauncher, mediaSessions, musicVolume, systemStatus
+        )
     }
 
     val speech: SpeechRecognizerManager by lazy { SpeechRecognizerManager(appContext) }
@@ -74,6 +83,7 @@ class AppContainer(context: Context) {
             wake = wakeEngine,
             audioFocus = audioFocus,
             micMeter = micMeter,
+            screen = screenAwakener,
             scope = scope
         ).also { it.start() }
     }

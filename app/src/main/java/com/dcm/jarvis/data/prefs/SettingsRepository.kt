@@ -37,6 +37,10 @@ data class JarvisSettings(
     val wakeResponse: String = "A sus órdenes",
     val duckMediaWhileListening: Boolean = true,
     val wakeAnswerWhileLocked: Boolean = true,
+    val screenOffListening: Boolean = true,
+    val mediaVoiceControl: Boolean = true,
+    val wakeInstantAck: Boolean = true,
+    val wakeScreenOnActivation: Boolean = false,
     val saveHistory: Boolean = true,
     val hasOpenAiKey: Boolean = false,
     val hasGeminiKey: Boolean = false
@@ -79,6 +83,10 @@ class SettingsRepository(private val context: Context) {
             wakeResponse = prefs[Keys.WAKE_RESPONSE] ?: "A sus órdenes",
             duckMediaWhileListening = prefs[Keys.WAKE_DUCK] ?: true,
             wakeAnswerWhileLocked = prefs[Keys.WAKE_LOCKED] ?: true,
+            screenOffListening = prefs[Keys.SCREEN_OFF_LISTEN] ?: true,
+            mediaVoiceControl = prefs[Keys.MEDIA_VOICE] ?: true,
+            wakeInstantAck = prefs[Keys.WAKE_INSTANT_ACK] ?: true,
+            wakeScreenOnActivation = prefs[Keys.WAKE_SCREEN_ON] ?: false,
             saveHistory = prefs[Keys.SAVE_HISTORY] ?: true,
             hasOpenAiKey = prefs[Keys.HAS_OPENAI_KEY] ?: false,
             hasGeminiKey = prefs[Keys.HAS_GEMINI_KEY] ?: false
@@ -132,6 +140,14 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setWakeAnswerWhileLocked(value: Boolean) = edit { it[Keys.WAKE_LOCKED] = value }
 
+    suspend fun setScreenOffListening(value: Boolean) = edit { it[Keys.SCREEN_OFF_LISTEN] = value }
+
+    suspend fun setMediaVoiceControl(value: Boolean) = edit { it[Keys.MEDIA_VOICE] = value }
+
+    suspend fun setWakeInstantAck(value: Boolean) = edit { it[Keys.WAKE_INSTANT_ACK] = value }
+
+    suspend fun setWakeScreenOnActivation(value: Boolean) = edit { it[Keys.WAKE_SCREEN_ON] = value }
+
     suspend fun setHasKey(provider: AiProviderId, present: Boolean) = edit {
         when (provider) {
             AiProviderId.GEMINI -> it[Keys.HAS_GEMINI_KEY] = present
@@ -165,6 +181,10 @@ class SettingsRepository(private val context: Context) {
         val WAKE_RESPONSE = stringPreferencesKey("wake_response")
         val WAKE_DUCK = booleanPreferencesKey("wake_duck_media")
         val WAKE_LOCKED = booleanPreferencesKey("wake_answer_locked")
+        val SCREEN_OFF_LISTEN = booleanPreferencesKey("screen_off_listening")
+        val MEDIA_VOICE = booleanPreferencesKey("media_voice_control")
+        val WAKE_INSTANT_ACK = booleanPreferencesKey("wake_instant_ack")
+        val WAKE_SCREEN_ON = booleanPreferencesKey("wake_screen_on")
         val SAVE_HISTORY = booleanPreferencesKey("save_history")
         val HAS_OPENAI_KEY = booleanPreferencesKey("has_openai_key")
         val HAS_GEMINI_KEY = booleanPreferencesKey("has_gemini_key")

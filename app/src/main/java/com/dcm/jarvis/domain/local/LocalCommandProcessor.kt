@@ -27,6 +27,47 @@ object LocalCommandProcessor {
         val text = normalize(stripWakeWord(raw))
         if (text.isBlank()) return LocalCommand.Unknown
 
+        // --- Multimedia ---------------------------------------------------------
+        // Se resuelve primero porque la pausa y la parada comparten verbos con
+        // las órdenes de voz («detén la música» frente a «detente»).
+        if (Regex("\\b(quita|quitar|deten|detener|para|parar|apaga|apagar|termina|terminar|elimina|eliminar)\\b[^.]*\\b(musica|reproduccion|cancion)\\b").containsMatchIn(text) ||
+            Regex("\\b(musica|reproduccion)\\s+(detenida|parada|apagada)\\b").containsMatchIn(text)
+        ) {
+            return LocalCommand.StopMusic
+        }
+
+        if (Regex("\\b(siguiente|proxima|proximo|otra)\\s+(la\\s+)?(cancion|pista|tema)\\b").containsMatchIn(text) ||
+            Regex("\\b(cancion|pista|tema)\\s+(siguiente|proxima|proximo|que viene)\\b").containsMatchIn(text) ||
+            Regex("\\b(pasa|pasar|salta|saltar|avanza|avanzar|cambia|cambiar)\\b[^.]*\\b(cancion|pista|tema)\\b").containsMatchIn(text)
+        ) {
+            return LocalCommand.NextTrack
+        }
+
+        if (Regex("\\b(anterior|previa|previo|ultima)\\s+(la\\s+)?(cancion|pista|tema)\\b").containsMatchIn(text) ||
+            Regex("\\b(cancion|pista|tema)\\s+(anterior|previa|previo)\\b").containsMatchIn(text) ||
+            Regex("\\b(vuelve|volver|regresa|regresar|retrocede|retroceder)\\b[^.]*\\b(cancion|pista|tema)\\b").containsMatchIn(text)
+        ) {
+            return LocalCommand.PreviousTrack
+        }
+
+        if (Regex("\\b(silencia|silenciar|mutea|mutear|sin sonido|en silencio)\\b").containsMatchIn(text)) {
+            return LocalCommand.MuteMusic
+        }
+
+        if (Regex("\\b(volumen|audio|sonido)\\b[^.]*\\b(maximo|maxima|tope|100)\\b").containsMatchIn(text) ||
+            Regex("\\b(maximo|maxima|tope)\\s+(el\\s+)?(volumen|audio|sonido)\\b").containsMatchIn(text)
+        ) {
+            return LocalCommand.MaxVolume
+        }
+
+        if (Regex("\\b(restaura|restaurar|recupera|recuperar|devuelve|devolver|desmutea)\\b[^.]*\\b(volumen|audio|sonido|silencio)\\b").containsMatchIn(text)) {
+            return LocalCommand.RestoreVolume
+        }
+
+        if (Regex("\\b(quita el silencio|quitar el silencio|quita el mute)\\b").containsMatchIn(text)) {
+            return LocalCommand.RestoreVolume
+        }
+
         if (Regex("\\b(silencio|calla|callate|para de hablar|detente|deja de hablar)\\b").containsMatchIn(text)) {
             return LocalCommand.StopSpeaking
         }

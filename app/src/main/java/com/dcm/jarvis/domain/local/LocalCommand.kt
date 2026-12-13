@@ -10,6 +10,9 @@ sealed interface LocalCommand {
     /** Las órdenes sensibles se confirman antes de tocar el teléfono. */
     val requiresConfirmation: Boolean get() = false
 
+    /** Control del reproductor activo: se puede desactivar en Ajustes. */
+    val isMediaControl: Boolean get() = false
+
     data class OpenApp(val appName: String) : LocalCommand
 
     data class CallContact(val contactName: String) : LocalCommand {
@@ -22,11 +25,42 @@ sealed interface LocalCommand {
 
     data class PlayMusic(val query: String?) : LocalCommand
 
-    data object PauseMusic : LocalCommand
+    data object PauseMusic : LocalCommand {
+        override val isMediaControl: Boolean get() = true
+    }
 
-    data object ResumeMusic : LocalCommand
+    data object ResumeMusic : LocalCommand {
+        override val isMediaControl: Boolean get() = true
+    }
 
-    data class AdjustVolume(val raise: Boolean) : LocalCommand
+    /** «detén la música», «quita la música»: para el reproductor activo. */
+    data object StopMusic : LocalCommand {
+        override val isMediaControl: Boolean get() = true
+    }
+
+    data object NextTrack : LocalCommand {
+        override val isMediaControl: Boolean get() = true
+    }
+
+    data object PreviousTrack : LocalCommand {
+        override val isMediaControl: Boolean get() = true
+    }
+
+    data object MuteMusic : LocalCommand {
+        override val isMediaControl: Boolean get() = true
+    }
+
+    data object RestoreVolume : LocalCommand {
+        override val isMediaControl: Boolean get() = true
+    }
+
+    data object MaxVolume : LocalCommand {
+        override val isMediaControl: Boolean get() = true
+    }
+
+    data class AdjustVolume(val raise: Boolean) : LocalCommand {
+        override val isMediaControl: Boolean get() = true
+    }
 
     data class Torch(val turnOn: Boolean) : LocalCommand
 

@@ -1,8 +1,10 @@
 package com.dcm.jarvis.system.service
 
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -42,6 +44,7 @@ class JarvisForegroundService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var statusJob: Job? = null
+    private var screenReceiver: BroadcastReceiver? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -79,7 +82,38 @@ class JarvisForegroundService : Service() {
         acquireWakeLock()
         container.engine.startWakeListening()
         observeEngine()
+        registerScreenReceiver()
         return START_STICKY
+    }
+
+    /**
+     * La pantalla apagada no detiene la escucha (modo ALWAYS READY). Solo se
+     * informa al motor, que suelta el micrófono si el usuario desactivó la
+     * escucha con la pantalla apagada.
+     */
+    private fun registerScreenReceiver() {
+        if (screenReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> container.engine.onScreenStateChanged(true)
+                    Intent.ACTION_SCREEN_ON -> container.engine.onScreenStateChanged(false)
+                    Intent.ACTION_USER_PRESENT -> container.engine.onScreenStateChanged(false)
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        runCatching { registerReceiver(receiver, filter) }
+        screenReceiver = receiver
+    }
+
+    private fun unregisterScreenReceiver() {
+        screenReceiver?.let { runCatching { unregisterReceiver(it) } }
+        screenReceiver = null
     }
 
     private fun observeEngine() {
@@ -119,6 +153,7 @@ class JarvisForegroundService : Service() {
 
     override fun onDestroy() {
         statusJob?.cancel()
+        unregisterScreenReceiver()
         releaseWakeLock()
         container.engine.stopWakeListening()
         serviceScope.cancel()

@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.BatteryManager
+import android.os.VibrationEffect
+import android.os.Vibrator
 import androidx.core.content.ContextCompat
 import com.dcm.jarvis.data.conversation.ConversationRepository
 import com.dcm.jarvis.data.db.MessageEntity
@@ -24,6 +26,7 @@ import com.dcm.jarvis.domain.local.VoiceResponseEngine
 import com.dcm.jarvis.system.device.AndroidActionManager
 import com.dcm.jarvis.system.device.LocationProvider
 import com.dcm.jarvis.system.device.PlaceFix
+import com.dcm.jarvis.system.device.ScreenAwakener
 import com.dcm.jarvis.system.speech.SpeechRecognizerManager
 import com.dcm.jarvis.system.speech.TtsManager
 import com.dcm.jarvis.system.audio.AudioFocusController
@@ -114,6 +117,7 @@ class AssistantEngine(
     private val wake: WakeWordEngine,
     private val audioFocus: AudioFocusController,
     private val micMeter: MicLevelMeter,
+    private val screen: ScreenAwakener,
     private val scope: CoroutineScope
 ) {
 
@@ -142,6 +146,10 @@ class AssistantEngine(
     private var wakeAckPending = false
     private var wakeCapture = false
     private var autoStartChecked = false
+
+    /** Pantalla apagada: lo informa el servicio en primer plano. */
+    @Volatile
+    private var screenOff = false
 
     val speechManager: SpeechRecognizerManager get() = speech
     val ttsManager: TtsManager get() = tts
@@ -438,14 +446,14 @@ class AssistantEngine(
         }
     }
 
-    private suspend fun handleWakeWord() {
+    private suspend fun handleWakeWord(ignoreLock: Boolean = false) {
         if (_state.value.pending != null) {
             _events.tryEmit(UiEvent.Message("Tengo una acción pendiente de confirmar."))
             scheduleWakeRestart()
             return
         }
         if (wakeCapture) return
-        if (!settings.wakeAnswerWhileLocked && isDeviceLocked()) {
+        if (!ignoreLock && !settings.wakeAnswerWhileLocked && isDeviceLocked()) {
             // El usuario desactivó las respuestas con el teléfono bloqueado.
             _events.tryEmit(
                 UiEvent.Message("Teléfono bloqueado: activa «Responder con el teléfono bloqueado» en Ajustes.")
@@ -460,6 +468,10 @@ class AssistantEngine(
         wake.stop()
         audioFocus.holdForWake(settings.duckMediaWhileListening)
         wakeCapture = true
+        // Respuesta inmediata: confirma la activación al instante sin encender
+        // la pantalla; la voz llega en cuanto el motor de voz está listo.
+        if (settings.wakeInstantAck) pulseFeedback()
+        if (screenOff && settings.wakeScreenOnActivation) screen.lightUpBriefly()
         update {
             it.copy(
                 phase = AssistantPhase.LISTENING,
@@ -511,6 +523,45 @@ class AssistantEngine(
         wakeCapture = false
         wakeAckPending = false
         audioFocus.release()
+    }
+
+    /**
+     * Aviso del servicio en primer plano cuando la pantalla se apaga o enciende.
+     * Con «Escucha con la pantalla apagada» desactivada se suelta el micrófono
+     * para ahorrar batería y se retoma al encender la pantalla.
+     */
+    fun onScreenStateChanged(off: Boolean) {
+        if (screenOff == off) return
+        screenOff = off
+        val busy = wakeCapture || speechActive || _state.value.pending != null
+        if (off) {
+            if (!settings.screenOffListening && wakeRequested && !busy) {
+                wake.stop()
+                update { it.copy(phase = AssistantPhase.IDLE, statusDetail = "Escucha pausada: pantalla apagada") }
+            }
+        } else if (wakeRequested && !busy) {
+            scheduleWakeRestart(delayMillis = 400)
+        }
+    }
+
+    /** Prueba de activación desde Ajustes: recorre el mismo camino que «Jarvis». */
+    fun testActivation() {
+        if (!hasMicPermission()) {
+            _events.tryEmit(UiEvent.Message("Falta el permiso de micrófono para probar la activación."))
+            return
+        }
+        if (_state.value.pending != null) {
+            _events.tryEmit(UiEvent.Message("Confirma la acción pendiente antes de probar la activación."))
+            return
+        }
+        scope.launch { runCatching { handleWakeWord(ignoreLock = true) } }
+    }
+
+    private fun pulseFeedback() {
+        val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
+        runCatching {
+            vibrator.vibrate(VibrationEffect.createOneShot(35, VibrationEffect.DEFAULT_AMPLITUDE))
+        }
     }
 
     private fun isDeviceLocked(): Boolean {
@@ -713,7 +764,13 @@ class AssistantEngine(
             }
 
             else -> {
-                if (command.requiresConfirmation) {
+                if (command.isMediaControl && !settings.mediaVoiceControl) {
+                    val message = "El control de música por voz está desactivado. " +
+                        "Actívalo en Ajustes › Control multimedia y activación."
+                    appendAssistant(message, isError = true)
+                    update { it.copy(phase = AssistantPhase.IDLE, busy = false, statusDetail = "Control multimedia desactivado") }
+                    finishWithSpeech(message)
+                } else if (command.requiresConfirmation) {
                     update {
                         it.copy(
                             phase = AssistantPhase.IDLE,
