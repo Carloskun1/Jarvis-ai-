@@ -529,9 +529,11 @@ fun CommandBar(vm: JarvisViewModel, state: AssistantUiState) {
             modifier = Modifier.weight(1f),
             placeholder = {
                 Text(
-                    if (listening) "Escuchando…" else "Escribe o di una orden",
+                    if (listening) "Escuchando…" else "Escribe o dicta",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = JarvisPalette.TextTertiary
+                    color = JarvisPalette.TextTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             },
             singleLine = true,

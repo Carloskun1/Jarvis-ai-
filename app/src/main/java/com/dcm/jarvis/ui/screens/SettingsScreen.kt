@@ -75,9 +75,7 @@ fun SettingsScreen(
     var showDeleteDialog by remember { mutableStateOf(false) }
     var contextWindow by remember(settings.contextWindow) { mutableFloatStateOf(settings.contextWindow.toFloat()) }
     var savedNotice by remember { mutableStateOf<String?>(null) }
-    var wakeKey by remember { mutableStateOf("") }
     var wakeSensitivity by remember(settings.wakeSensitivity) { mutableFloatStateOf(settings.wakeSensitivity) }
-    var wakeNotice by remember { mutableStateOf<String?>(null) }
 
     Box(
         Modifier
@@ -141,7 +139,7 @@ fun SettingsScreen(
                             checked = settings.preferOfflineRecognition
                         ) { viewModel.setPreferOfflineRecognition(it) }
                         Spacer(Modifier.height(Spacing.xs))
-                        InfoRow("Palabra clave", "Porcupine · local")
+                        InfoRow("Palabra clave", "Vosk · local")
                         InfoRow("Reconocimiento", "Android · español")
                         InfoRow("Idioma", settings.recognizerLocale)
                         InfoRow(
@@ -422,53 +420,10 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.height(Spacing.xs))
                         Text(
-                            "Porcupine (Picovoice) detecta «Jarvis» en el propio dispositivo. Necesita una clave gratuita que se guarda cifrada aquí; sin ella la app lo indica y no finge estar escuchando.",
+                            "Motor local Vosk: detecta «Jarvis» en el propio dispositivo, sin clave, sin cuenta y sin enviar audio a ningún servidor. La primera activación descarga un modelo de voz pequeño en español (~40 MB); después funciona siempre sin conexión.",
                             style = MaterialTheme.typography.labelSmall,
                             color = JarvisPalette.TextTertiary
                         )
-                        Spacer(Modifier.height(Spacing.xs))
-                        OutlinedTextField(
-                            value = wakeKey,
-                            onValueChange = { wakeKey = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            label = { Text("Clave de Picovoice", color = JarvisPalette.TextTertiary) },
-                            placeholder = {
-                                if (settings.wakeKeySet) {
-                                    Text("Ya hay una clave guardada", color = JarvisPalette.TextTertiary)
-                                }
-                            },
-                            shape = RoundedCornerShape(Radii.card),
-                            colors = fieldColors()
-                        )
-                        Spacer(Modifier.height(Spacing.xs))
-                        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                            SecondaryButton("Guardar clave", Modifier.weight(1f)) {
-                                if (wakeKey.isBlank()) {
-                                    wakeNotice = "Escribe la clave antes de guardarla."
-                                } else {
-                                    viewModel.saveWakeKey(wakeKey) { }
-                                    wakeKey = ""
-                                    wakeNotice = "Clave guardada cifrada en este dispositivo."
-                                }
-                            }
-                            SecondaryButton("Borrar", Modifier.weight(1f)) {
-                                viewModel.clearWakeKey()
-                                wakeNotice = "Clave eliminada."
-                            }
-                        }
-                        Spacer(Modifier.height(Spacing.xs))
-                        NavigationRow("Obtener una clave gratuita en Picovoice") {
-                            viewModel.openWakeKeyConsole()
-                        }
-                        wakeNotice?.let { notice ->
-                            Spacer(Modifier.height(Spacing.xs))
-                            Text(
-                                notice,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = JarvisPalette.TextSecondary
-                            )
-                        }
 
                         Spacer(Modifier.height(Spacing.md))
                         NavigationRow("Ajustes de batería de Android") {
@@ -579,12 +534,12 @@ private fun WakeStatusBanner(
             statusLabel = "INICIANDO MOTOR"
             statusColor = JarvisPalette.Accent
         }
-        state == WakeEngineState.KEY_MISSING -> {
-            statusLabel = "FALTA LA CLAVE DEL MOTOR"
-            statusColor = JarvisPalette.Warning
+        state == WakeEngineState.DOWNLOADING -> {
+            statusLabel = "PREPARANDO MODELO DE VOZ"
+            statusColor = JarvisPalette.Accent
         }
-        state == WakeEngineState.ACTIVATION_ERROR -> {
-            statusLabel = "LICENCIA SIN VALIDAR"
+        state == WakeEngineState.MODEL_MISSING -> {
+            statusLabel = "FALTA EL MODELO DE VOZ"
             statusColor = JarvisPalette.Warning
         }
         state == WakeEngineState.MIC_ERROR -> {
@@ -613,7 +568,7 @@ private fun WakeStatusBanner(
             )
             Spacer(Modifier.weight(1f))
             Text(
-                "PORCUPINE · LOCAL",
+                "VOSK · LOCAL",
                 style = MaterialTheme.typography.labelSmall,
                 color = JarvisPalette.TextTertiary
             )

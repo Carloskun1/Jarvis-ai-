@@ -60,8 +60,8 @@ object JarvisNotifications {
         val title = when (state) {
             WakeEngineState.LISTENING -> "JARVIS te escucha · di «Jarvis»"
             WakeEngineState.STARTING -> "JARVIS · iniciando escucha"
-            WakeEngineState.KEY_MISSING -> "JARVIS · falta la clave del motor"
-            WakeEngineState.ACTIVATION_ERROR -> "JARVIS · licencia sin validar"
+            WakeEngineState.DOWNLOADING -> "JARVIS · preparando modelo de voz"
+            WakeEngineState.MODEL_MISSING -> "JARVIS · falta el modelo de voz"
             WakeEngineState.MIC_ERROR -> "JARVIS · micrófono no disponible"
             WakeEngineState.STOPPED -> context.getString(R.string.notification_title)
         }

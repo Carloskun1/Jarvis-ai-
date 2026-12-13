@@ -143,16 +143,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun setWakeAnswerLocked(value: Boolean) =
         viewModelScope.launch { container.settingsRepository.setWakeAnswerWhileLocked(value) }
 
-    fun saveWakeKey(key: String, onDone: () -> Unit = {}) {
-        engine.saveWakeAccessKey(key)
-        onDone()
-    }
-
-    fun clearWakeKey() = engine.saveWakeAccessKey("")
-
-    fun hasWakeKey(): Boolean =
-        !container.keyStore.read(WakeWordEngine.KEY_NAME).isNullOrBlank()
-
     fun testMicrophone() = engine.testMicrophone()
 
     /** Prueba audible del sistema: dice la respuesta de activación sin consultar a Gemini. */
@@ -160,10 +150,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val s = settings.value
         val text = s.wakeResponse.ifBlank { "A sus órdenes" }
         engine.ttsManager.speak(text, s.ttsRate, s.ttsPitch, s.ttsVoice)
-    }
-
-    fun openWakeKeyConsole() {
-        openUrl(com.dcm.jarvis.system.wake.WakeWordEngine.KEY_HELP_URL)
     }
 
     fun openBatterySettings() {

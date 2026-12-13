@@ -105,7 +105,8 @@ dependencies {
     implementation("com.google.android.gms:play-services-location:21.3.0")
 
     // Motor de palabra clave offline (detección local de «Jarvis», sin enviar audio).
-    implementation("ai.picovoice:porcupine-android:4.0.2")
+    // Vosk: reconocedor local sin clave ni cuenta; el modelo se descarga una vez.
+    implementation("com.alphacephei:vosk-android:0.3.47")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

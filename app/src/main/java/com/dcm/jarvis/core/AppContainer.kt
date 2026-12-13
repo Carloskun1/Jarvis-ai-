@@ -18,7 +18,7 @@ import com.dcm.jarvis.system.audio.AudioFocusController
 import com.dcm.jarvis.system.audio.MicLevelMeter
 import com.dcm.jarvis.system.speech.SpeechRecognizerManager
 import com.dcm.jarvis.system.speech.TtsManager
-import com.dcm.jarvis.system.wake.PorcupineWakeWordEngine
+import com.dcm.jarvis.system.wake.VoskWakeWordEngine
 import com.dcm.jarvis.system.wake.WakeWordEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,9 +54,8 @@ class AppContainer(context: Context) {
     val micMeter: MicLevelMeter by lazy { MicLevelMeter(appContext) }
 
     val wakeEngine: WakeWordEngine by lazy {
-        PorcupineWakeWordEngine(
+        VoskWakeWordEngine(
             context = appContext,
-            keyStore = keyStore,
             onWake = { engine.onWakeWordDetected() }
         )
     }

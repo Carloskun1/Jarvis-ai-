@@ -4,26 +4,27 @@ import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Estados reales del motor de palabra clave. La app solo puede mostrar
- * «escuchando» cuando el motor tiene micrófono y licencia válidos; nunca se
+ * «escuchando» cuando el motor tiene micrófono y modelo listos; nunca se
  * declara escucha activa sin esas dos condiciones.
  */
 enum class WakeEngineState {
     STOPPED,
     STARTING,
+    DOWNLOADING,
+    MODEL_MISSING,
     LISTENING,
-    KEY_MISSING,
-    ACTIVATION_ERROR,
     MIC_ERROR
 }
 
 data class WakeEngineSnapshot(
     val state: WakeEngineState = WakeEngineState.STOPPED,
-    val engineName: String = "Porcupine",
+    val engineName: String = "Vosk (local)",
     val detail: String = "Escucha por palabra clave desactivada",
     val sensitivity: Float = DEFAULT_SENSITIVITY
 ) {
     val isListening: Boolean get() = state == WakeEngineState.LISTENING
     val isStarting: Boolean get() = state == WakeEngineState.STARTING
+    val isPreparing: Boolean get() = state == WakeEngineState.DOWNLOADING
 
     companion object {
         const val DEFAULT_SENSITIVITY = 0.6f
@@ -33,15 +34,16 @@ data class WakeEngineSnapshot(
 
 /**
  * Motor de detección de palabra clave. El procesamiento ocurre en el propio
- * dispositivo: el audio del micrófono no se envía a ningún servidor.
+ * dispositivo: el audio del micrófono no se envía a ningún servidor y no hace
+ * falta ninguna clave, licencia ni cuenta.
  */
 interface WakeWordEngine {
 
     val state: StateFlow<WakeEngineSnapshot>
 
     /**
-     * Arranca la detección continua. Si falta la clave, la licencia o el
-     * micrófono, el estado lo refleja y no se simula escucha.
+     * Arranca la detección continua. Si falta el modelo o el micrófono, el
+     * estado lo refleja y no se simula escucha.
      */
     fun start(sensitivity: Float)
 
@@ -54,8 +56,6 @@ interface WakeWordEngine {
     fun snapshot(): WakeEngineSnapshot
 
     companion object {
-        const val KEY_NAME = "wake_word_access_key"
         const val KEYWORD = "Jarvis"
-        const val KEY_HELP_URL = "https://console.picovoice.ai/"
     }
 }

@@ -307,28 +307,9 @@ class AssistantEngine(
 
     val wakeEngine: WakeWordEngine get() = wake
 
-    /** Guarda (o borra, si viene vacía) la clave del motor de palabra clave. */
-    fun saveWakeAccessKey(raw: String) {
-        val clean = raw.trim()
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                if (clean.isEmpty()) keyStore.delete(WakeWordEngine.KEY_NAME)
-                else keyStore.save(WakeWordEngine.KEY_NAME, clean)
-            }
-            settingsRepository.setWakeKeySet(clean.isNotEmpty())
-            if (clean.isEmpty()) {
-                if (wakeRequested) stopWakeListening()
-                _events.tryEmit(UiEvent.Message("Clave del motor eliminada: «Jarvis» por voz queda desactivado."))
-            } else {
-                wake.start(settings.wakeSensitivity)
-                _events.tryEmit(UiEvent.Message("Clave guardada. Comprueba el estado del motor."))
-            }
-        }
-    }
-
     /**
      * Activa la escucha por palabra clave. El motor procesa el audio en el
-     * dispositivo; si falta la clave o el permiso, el estado real lo indica.
+     * dispositivo; si falta el modelo o el permiso, el estado real lo indica.
      */
     fun startWakeListening(): Boolean {
         if (!hasMicPermission()) {

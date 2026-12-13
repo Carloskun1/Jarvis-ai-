@@ -37,7 +37,6 @@ data class JarvisSettings(
     val wakeResponse: String = "A sus órdenes",
     val duckMediaWhileListening: Boolean = true,
     val wakeAnswerWhileLocked: Boolean = true,
-    val wakeKeySet: Boolean = false,
     val saveHistory: Boolean = true,
     val hasOpenAiKey: Boolean = false,
     val hasGeminiKey: Boolean = false
@@ -80,7 +79,6 @@ class SettingsRepository(private val context: Context) {
             wakeResponse = prefs[Keys.WAKE_RESPONSE] ?: "A sus órdenes",
             duckMediaWhileListening = prefs[Keys.WAKE_DUCK] ?: true,
             wakeAnswerWhileLocked = prefs[Keys.WAKE_LOCKED] ?: true,
-            wakeKeySet = prefs[Keys.WAKE_KEY_SET] ?: false,
             saveHistory = prefs[Keys.SAVE_HISTORY] ?: true,
             hasOpenAiKey = prefs[Keys.HAS_OPENAI_KEY] ?: false,
             hasGeminiKey = prefs[Keys.HAS_GEMINI_KEY] ?: false
@@ -134,8 +132,6 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setWakeAnswerWhileLocked(value: Boolean) = edit { it[Keys.WAKE_LOCKED] = value }
 
-    suspend fun setWakeKeySet(present: Boolean) = edit { it[Keys.WAKE_KEY_SET] = present }
-
     suspend fun setHasKey(provider: AiProviderId, present: Boolean) = edit {
         when (provider) {
             AiProviderId.GEMINI -> it[Keys.HAS_GEMINI_KEY] = present
@@ -169,7 +165,6 @@ class SettingsRepository(private val context: Context) {
         val WAKE_RESPONSE = stringPreferencesKey("wake_response")
         val WAKE_DUCK = booleanPreferencesKey("wake_duck_media")
         val WAKE_LOCKED = booleanPreferencesKey("wake_answer_locked")
-        val WAKE_KEY_SET = booleanPreferencesKey("wake_key_set")
         val SAVE_HISTORY = booleanPreferencesKey("save_history")
         val HAS_OPENAI_KEY = booleanPreferencesKey("has_openai_key")
         val HAS_GEMINI_KEY = booleanPreferencesKey("has_gemini_key")
