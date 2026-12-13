@@ -19,6 +19,10 @@ import java.util.Locale
  * servicio de voz conteste «demasiadas peticiones» (error 10). Entre sesiones
  * deja un margen y, si el servicio se saturó, espera lo que indique
  * [RecognizerErrors.cooldownMillis].
+ *
+ * Si el reconocedor sin conexión del dispositivo no arranca, se reintenta con
+ * el servicio normal del sistema: en algunos Samsung ese motor no tiene el
+ * idioma instalado y la sesión nunca llega a «listo para escuchar».
  */
 class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionEngine {
 
@@ -32,6 +36,8 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
     private var lastStartAt = 0L
     private var cooldownUntil = 0L
     private var pendingStart: Runnable? = null
+    private var usingOnDevice = false
+    private var onDeviceFailed = false
 
     override val isAvailable: Boolean
         get() = SpeechRecognizer.isRecognitionAvailable(context)
@@ -67,6 +73,7 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
 
     private fun startInternal(tag: String, preferOffline: Boolean) {
         pendingStart = null
+        val wantOnDevice = preferOffline && !onDeviceFailed && isOnDeviceAvailable
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             listener?.onError("Este dispositivo no tiene un servicio de reconocimiento de voz instalado.", false)
             return
@@ -75,7 +82,9 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
             active = false
             runCatching { recognizer?.cancel() }
         }
-        val onDevice = preferOffline && isOnDeviceAvailable
+        val onDevice = wantOnDevice
+        usingOnDevice = onDevice
+        if (!onDevice) onDeviceFailed = false
         val engine = createRecognizer(onDevice)
         if (engine == null) {
             listener?.onError("No pude crear el reconocedor de voz de este teléfono.", false)
@@ -90,8 +99,8 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1200L)
             if (onDevice) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         }
@@ -101,8 +110,21 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
             .onFailure {
                 active = false
                 releaseRecognizer()
-                listener?.onError("No se pudo iniciar el micrófono: ${it.message ?: "error desconocido"}", true)
+                retryOrReport(tag, preferOffline, "No se pudo iniciar el micrófono: ${it.message ?: "error desconocido"}")
             }
+    }
+
+    /**
+     * Cuando la sesión sin conexión no llega a arrancar, reintenta una vez con
+     * el servicio normal del sistema; si ese camino ya se usó, avisa del error.
+     */
+    private fun retryOrReport(tag: String, preferOffline: Boolean, message: String) {
+        if (usingOnDevice && !onDeviceFailed) {
+            onDeviceFailed = true
+            queueStart(tag, preferOffline = false)
+        } else {
+            listener?.onError(message, true)
+        }
     }
 
     private fun createRecognizer(onDevice: Boolean): SpeechRecognizer? {
@@ -181,6 +203,13 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
                 SystemClock.elapsedRealtime() + RecognizerErrors.cooldownMillis(error)
             )
             releaseRecognizer()
+            if (usingOnDevice && !onDeviceFailed && wasActive) {
+                // El motor sin conexión del teléfono no sirvió: un reintento con
+                // el servicio normal del sistema suele bastar.
+                onDeviceFailed = true
+                queueStart(localeTag, preferOffline = false)
+                return
+            }
             if (wasActive || error != SpeechRecognizer.ERROR_CLIENT) {
                 listener?.onError(RecognizerErrors.describe(error), RecognizerErrors.isRecoverable(error))
             }
