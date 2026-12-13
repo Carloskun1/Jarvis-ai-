@@ -1,0 +1,646 @@
+package com.dcm.jarvis.domain.assistant
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.os.BatteryManager
+import androidx.core.content.ContextCompat
+import com.dcm.jarvis.data.conversation.ConversationRepository
+import com.dcm.jarvis.data.db.MessageEntity
+import com.dcm.jarvis.data.prefs.JarvisSettings
+import com.dcm.jarvis.data.prefs.SettingsRepository
+import com.dcm.jarvis.data.security.SecureKeyStore
+import com.dcm.jarvis.domain.ai.AiException
+import com.dcm.jarvis.domain.ai.AiProviderId
+import com.dcm.jarvis.domain.ai.AiRepository
+import com.dcm.jarvis.domain.ai.ChatRole
+import com.dcm.jarvis.domain.ai.ChatTurn
+import com.dcm.jarvis.domain.ai.NetworkUtils
+import com.dcm.jarvis.domain.command.CommandExecutor
+import com.dcm.jarvis.domain.command.CommandParser
+import com.dcm.jarvis.domain.command.JarvisCommand
+import com.dcm.jarvis.system.device.LocationProvider
+import com.dcm.jarvis.system.device.PlaceFix
+import com.dcm.jarvis.system.speech.SpeechRecognizerManager
+import com.dcm.jarvis.system.speech.TtsManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+data class ChatMessageUi(
+    val id: Long,
+    val role: ChatRole,
+    val text: String,
+    val imageUri: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val isError: Boolean = false
+)
+
+data class PendingAction(
+    val command: JarvisCommand,
+    val description: String
+)
+
+enum class ListeningMode { OFF, ONCE, CONTINUOUS }
+
+sealed interface UiEvent {
+    data class OpenRoute(val route: String) : UiEvent
+    data class Message(val text: String) : UiEvent
+}
+
+data class AssistantUiState(
+    val phase: AssistantPhase = AssistantPhase.IDLE,
+    val statusDetail: String = "Sistema listo",
+    val amplitude: Float = 0f,
+    val transcript: String = "",
+    val messages: List<ChatMessageUi> = emptyList(),
+    val pending: PendingAction? = null,
+    val error: String? = null,
+    val online: Boolean = true,
+    val busy: Boolean = false,
+    val conversationId: Long = 0L,
+    val ttsReady: Boolean = false,
+    val listeningMode: ListeningMode = ListeningMode.OFF,
+    val lastUserText: String = "",
+    val lastAssistantText: String = ""
+)
+
+/**
+ * Motor del asistente: estado, comandos locales, llamadas a la IA, voz y
+ * persistencia. Es único por proceso para que el servicio en primer plano y
+ * la interfaz compartan exactamente el mismo estado real.
+ */
+class AssistantEngine(
+    private val context: Context,
+    private val ai: AiRepository,
+    private val conversations: ConversationRepository,
+    private val settingsRepository: SettingsRepository,
+    private val keyStore: SecureKeyStore,
+    private val speech: SpeechRecognizerManager,
+    private val tts: TtsManager,
+    private val executor: CommandExecutor,
+    private val locationProvider: LocationProvider,
+    private val scope: CoroutineScope
+) {
+
+    private companion object {
+        const val SYSTEM_PROMPT_VERSION = 1
+    }
+
+    private val _state = MutableStateFlow(AssistantUiState())
+    val state: StateFlow<AssistantUiState> = _state.asStateFlow()
+
+    private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 8)
+    val events: SharedFlow<UiEvent> = _events.asSharedFlow()
+
+    @Volatile
+    private var settings = JarvisSettings()
+
+    private var initialized = false
+    private var speechActive = false
+    private var waitingForTts = false
+    private var generationJob: Job? = null
+    private var restartJob: Job? = null
+
+    val speechManager: SpeechRecognizerManager get() = speech
+    val ttsManager: TtsManager get() = tts
+    val settingsStore: SettingsRepository get() = settingsRepository
+    val keys: SecureKeyStore get() = keyStore
+
+    fun start() {
+        if (initialized) return
+        initialized = true
+        speech.updateListener(speechListener)
+        tts.onReady = { ready, _ ->
+            update { it.copy(ttsReady = ready) }
+            if (ready) applyTtsSettings()
+        }
+        tts.onSpeakingChanged = { speaking ->
+            if (speaking) {
+                update { it.copy(phase = AssistantPhase.SPEAKING) }
+            } else if (waitingForTts) {
+                waitingForTts = false
+                onSpeechFinished()
+            }
+        }
+        tts.onError = { message ->
+            waitingForTts = false
+            update { it.copy(phase = AssistantPhase.IDLE, statusDetail = message) }
+        }
+        tts.initialize()
+
+        scope.launch {
+            settingsRepository.settings.collect { incoming ->
+                settings = incoming
+                applyTtsSettings()
+                update { it.copy(online = NetworkUtils.isOnline(context), listeningMode = it.listeningMode) }
+            }
+        }
+        scope.launch {
+            val id = withContext(Dispatchers.IO) { conversations.ensureConversation() }
+            val stored = withContext(Dispatchers.IO) {
+                conversations.observeMessages(id).first()
+            }
+            update {
+                it.copy(
+                    conversationId = id,
+                    messages = stored.map(::toUi)
+                )
+            }
+        }
+    }
+
+    fun refreshConnectivity() {
+        update { it.copy(online = NetworkUtils.isOnline(context)) }
+    }
+
+    // ---------------------------------------------------------------- entrada
+
+    fun sendText(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        generationJob?.cancel()
+        generationJob = scope.launch { handleInput(clean, fromVoice = false) }
+    }
+
+    fun startListening(continuous: Boolean = false) {
+        if (!hasMicPermission()) {
+            _events.tryEmit(UiEvent.Message("Concede el permiso de micrófono para hablar con JARVIS."))
+            update { it.copy(phase = AssistantPhase.IDLE, statusDetail = "Falta permiso de micrófono") }
+            return
+        }
+        restartJob?.cancel()
+        tts.stop()
+        waitingForTts = false
+        speechActive = true
+        update {
+            it.copy(
+                phase = AssistantPhase.LISTENING,
+                statusDetail = if (continuous) "Escucha continua activa" else "Escuchando…",
+                transcript = "",
+                error = null,
+                amplitude = 0f,
+                listeningMode = if (continuous) ListeningMode.CONTINUOUS else ListeningMode.ONCE
+            )
+        }
+        speech.start(settings.recognizerLocale, speechListener)
+    }
+
+    fun stopListening() {
+        restartJob?.cancel()
+        speechActive = false
+        speech.cancel()
+        if (_state.value.phase == AssistantPhase.LISTENING) {
+            update { it.copy(phase = AssistantPhase.IDLE, statusDetail = "Micrófono en pausa", amplitude = 0f) }
+        }
+        update { it.copy(listeningMode = ListeningMode.OFF) }
+    }
+
+    fun stopSpeaking() {
+        waitingForTts = false
+        tts.stop()
+        update { it.copy(phase = AssistantPhase.IDLE, statusDetail = "En silencio") }
+    }
+
+    fun confirmPending(accept: Boolean) {
+        val pending = _state.value.pending ?: return
+        update { it.copy(pending = null, phase = AssistantPhase.THINKING, statusDetail = "Ejecutando…") }
+        scope.launch {
+            if (!accept) {
+                val message = "Acción cancelada."
+                appendAssistant(message)
+                finishWithSpeech(message)
+                return@launch
+            }
+            val result = withContext(Dispatchers.IO) { executor.execute(pending.command) }
+            appendAssistant(result.message, isError = !result.success)
+            result.route?.let { _events.tryEmit(UiEvent.OpenRoute(it)) }
+            finishWithSpeech(result.message)
+        }
+    }
+
+    fun newConversation() {
+        generationJob?.cancel()
+        tts.stop()
+        scope.launch {
+            val id = withContext(Dispatchers.IO) { conversations.startNewConversation() }
+            update {
+                it.copy(
+                    conversationId = id,
+                    messages = emptyList(),
+                    transcript = "",
+                    pending = null,
+                    phase = AssistantPhase.IDLE,
+                    statusDetail = "Nueva conversación"
+                )
+            }
+        }
+    }
+
+    fun clearCurrentConversation() {
+        val id = _state.value.conversationId
+        if (id == 0L) return
+        tts.stop()
+        scope.launch {
+            withContext(Dispatchers.IO) { conversations.clearConversation(id) }
+            update {
+                it.copy(
+                    messages = emptyList(),
+                    transcript = "",
+                    pending = null,
+                    phase = AssistantPhase.IDLE,
+                    statusDetail = "Conversación limpiada"
+                )
+            }
+        }
+    }
+
+    fun deleteAllData(onDone: () -> Unit = {}) {
+        tts.stop()
+        scope.launch {
+            withContext(Dispatchers.IO) { conversations.deleteEverything() }
+            val id = withContext(Dispatchers.IO) { conversations.ensureConversation() }
+            update {
+                it.copy(
+                    conversationId = id,
+                    messages = emptyList(),
+                    pending = null,
+                    phase = AssistantPhase.IDLE,
+                    statusDetail = "Historial borrado"
+                )
+            }
+            onDone()
+        }
+    }
+
+    // ---------------------------------------------------------------- visión
+
+    fun analyzeImage(imageBase64: String, mimeType: String, previewUri: String?, prompt: String) {
+        generationJob?.cancel()
+        generationJob = scope.launch {
+            update {
+                it.copy(
+                    phase = AssistantPhase.THINKING,
+                    statusDetail = "Analizando imagen…",
+                    transcript = prompt
+                )
+            }
+            val userText = "Analiza esta imagen."
+            appendMessage(ChatRole.USER, userText, previewUri)
+            val history = promptHistory()
+            try {
+                val answer = ai.complete(
+                    history = history,
+                    systemPrompt = buildSystemPrompt(),
+                    useVisionModel = true,
+                    imageTurn = ChatTurn(
+                        role = ChatRole.USER,
+                        content = prompt.ifBlank { "Describe con detalle lo que ves en esta imagen." },
+                        imageBase64 = imageBase64,
+                        imageMimeType = mimeType
+                    )
+                )
+                appendAssistant(answer)
+                finishWithSpeech(answer)
+            } catch (e: AiException) {
+                val message = e.message ?: "No pude analizar la imagen."
+                appendAssistant(message, isError = true)
+                update { it.copy(phase = AssistantPhase.ERROR, error = message, statusDetail = "Error de visión") }
+                _events.tryEmit(UiEvent.Message(message))
+            }
+        }
+    }
+
+    // -------------------------------------------------------------- ubicación
+
+    suspend fun currentLocation(): PlaceFix? = withContext(Dispatchers.IO) { locationProvider.currentFix() }
+
+    fun askAboutLocation() {
+        scope.launch {
+            val fix = currentLocation()
+            if (fix == null) {
+                _events.tryEmit(UiEvent.Message("No pude obtener la ubicación. Revisa el GPS y los permisos."))
+                return@launch
+            }
+            val place = fix.address ?: "una zona sin dirección conocida"
+            sendText(
+                "Estoy en $place, coordenadas ${fix.coordinatesText}. " +
+                    "¿Qué información útil puedes darme sobre este lugar?"
+            )
+        }
+    }
+
+    fun updateLocationInState(fix: PlaceFix?) {
+        update { it.copy(statusDetail = fix?.address ?: it.statusDetail) }
+    }
+
+    // ---------------------------------------------------------------- interno
+
+    private suspend fun handleInput(text: String, fromVoice: Boolean) {
+        tts.stop()
+        waitingForTts = false
+        update {
+            it.copy(
+                phase = AssistantPhase.THINKING,
+                statusDetail = "Procesando…",
+                transcript = text,
+                error = null,
+                pending = null,
+                busy = true,
+                lastUserText = text
+            )
+        }
+        appendMessage(ChatRole.USER, text)
+
+        when (val command = CommandParser.parse(text)) {
+            is JarvisCommand.None -> askAi(text)
+
+            is JarvisCommand.StopSpeaking -> {
+                tts.stop()
+                update { it.copy(phase = AssistantPhase.IDLE, statusDetail = "En silencio", busy = false) }
+            }
+
+            is JarvisCommand.NewConversation -> {
+                startConversationInline()
+                update { it.copy(busy = false, phase = AssistantPhase.IDLE) }
+            }
+
+            else -> {
+                if (command.requiresConfirmation) {
+                    update {
+                        it.copy(
+                            phase = AssistantPhase.IDLE,
+                            busy = false,
+                            statusDetail = "Esperando confirmación",
+                            pending = PendingAction(command, describe(command))
+                        )
+                    }
+                    speakInternal("Necesito tu confirmación en la pantalla para continuar.")
+                } else {
+                    val result = withContext(Dispatchers.IO) { executor.execute(command) }
+                    appendAssistant(result.message, isError = !result.success)
+                    result.route?.let { _events.tryEmit(UiEvent.OpenRoute(it)) }
+                    finishWithSpeech(result.message)
+                }
+            }
+        }
+    }
+
+    private suspend fun startConversationInline() {
+        val id = withContext(Dispatchers.IO) { conversations.startNewConversation() }
+        update {
+            it.copy(
+                conversationId = id,
+                messages = emptyList(),
+                transcript = "",
+                pending = null,
+                statusDetail = "Nueva conversación",
+                phase = AssistantPhase.IDLE
+            )
+        }
+    }
+
+    private suspend fun askAi(text: String) {
+        if (!settings.hasActiveKey) {
+            val message = "Aún no hay una clave API configurada. Ábrela en Ajustes › Inteligencia artificial para conversar con la IA. " +
+                "Mientras tanto puedo ejecutar comandos del teléfono: «abre WhatsApp», «enciende la linterna» o «dime la hora»."
+            update { it.copy(phase = AssistantPhase.IDLE, busy = false, statusDetail = "IA sin configurar") }
+            appendAssistant(message, isError = true)
+            return
+        }
+        val history = promptHistory()
+        try {
+            val answer = ai.complete(history, buildSystemPrompt())
+            appendAssistant(answer)
+            update { it.copy(busy = false) }
+            finishWithSpeech(answer)
+        } catch (e: AiException) {
+            val message = e.message ?: "No pude contactar con el proveedor de IA."
+            appendAssistant(message, isError = true)
+            update {
+                it.copy(
+                    phase = AssistantPhase.ERROR,
+                    error = message,
+                    busy = false,
+                    statusDetail = "Error de IA"
+                )
+            }
+            _events.tryEmit(UiEvent.Message(message))
+            tts.stop()
+        }
+    }
+
+    private fun promptHistory(): List<ChatTurn> {
+        val limit = settings.contextWindow.coerceIn(0, 40)
+        return _state.value.messages
+            .filterNot { it.isError }
+            .takeLast(limit)
+            .map { ChatTurn(role = it.role, content = it.text) }
+    }
+
+    private fun appendMessage(
+        role: ChatRole,
+        text: String,
+        imageUri: String? = null,
+        isError: Boolean = false
+    ) {
+        val message = ChatMessageUi(
+            id = System.nanoTime(),
+            role = role,
+            text = text,
+            imageUri = imageUri,
+            isError = isError
+        )
+        update {
+            it.copy(
+                messages = it.messages + message,
+                lastAssistantText = if (role == ChatRole.ASSISTANT) text else it.lastAssistantText
+            )
+        }
+        if (settings.saveHistory) {
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    val id = _state.value.conversationId.takeIf { it > 0 } ?: conversations.ensureConversation()
+                    conversations.append(id, role, text, imageUri)
+                }
+            }
+        }
+    }
+
+    private fun appendAssistant(text: String, isError: Boolean = false) {
+        appendMessage(ChatRole.ASSISTANT, text, isError = isError)
+    }
+
+    private fun finishWithSpeech(text: String) {
+        update { it.copy(busy = false, pending = null) }
+        speakInternal(text)
+    }
+
+    private fun speakInternal(text: String) {
+        val clean = cleanForSpeech(text)
+        if (!settings.speakReplies || !tts.isReady || clean.isBlank()) {
+            update { it.copy(phase = AssistantPhase.IDLE, statusDetail = "Listo") }
+            resumeContinuousIfNeeded()
+            return
+        }
+        waitingForTts = true
+        val started = tts.speak(clean, settings.ttsRate, settings.ttsPitch, settings.ttsVoice)
+        if (started) {
+            update { it.copy(phase = AssistantPhase.SPEAKING, statusDetail = "Respondiendo") }
+        } else {
+            waitingForTts = false
+            update { it.copy(phase = AssistantPhase.IDLE, statusDetail = "Listo") }
+            resumeContinuousIfNeeded()
+        }
+    }
+
+    private fun onSpeechFinished() {
+        update { it.copy(phase = AssistantPhase.IDLE, statusDetail = "Listo") }
+        resumeContinuousIfNeeded()
+    }
+
+    private fun resumeContinuousIfNeeded() {
+        val mode = _state.value.listeningMode
+        val shouldContinue = mode == ListeningMode.CONTINUOUS &&
+            settings.continuousListening &&
+            _state.value.pending == null
+        if (!shouldContinue) {
+            if (mode == ListeningMode.ONCE) update { it.copy(listeningMode = ListeningMode.OFF) }
+            return
+        }
+        restartJob?.cancel()
+        restartJob = scope.launch {
+            delay(700)
+            if (_state.value.phase == AssistantPhase.IDLE && _state.value.listeningMode == ListeningMode.CONTINUOUS) {
+                startListening(continuous = true)
+            }
+        }
+    }
+
+    private fun applyTtsSettings() {
+        tts.setRate(settings.ttsRate)
+        tts.setPitch(settings.ttsPitch)
+        settings.ttsVoice?.let { tts.selectVoice(it) }
+    }
+
+    private fun buildSystemPrompt(): String {
+        val now = LocalDateTime.now()
+        val fecha = now.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM 'de' yyyy, HH:mm", Locale("es", "ES")))
+        val battery = batteryLevel()
+        val red = if (NetworkUtils.isOnline(context)) "con conexión" else "sin conexión"
+        return """
+            Eres DCM JARVIS, el asistente personal de DCM en un teléfono Android.
+            Hablas siempre en español neutro, con tono seguro, cercano y algo cinematográfico, sin emojis.
+            Respuestas breves: dos o tres frases salvo que pidan detalle o un paso a paso.
+            Contexto del dispositivo: $fecha; batería al $battery%; $red.
+            Puedes razonar sobre el teléfono, pero la app ejecuta los comandos locales (abrir apps, llamar,
+            mensajes, linterna, cámara, ubicación, música, búsqueda web) antes de llamarte.
+            Nunca afirmes haber ejecutado una acción del teléfono: si no aparece confirmada, di que no se ejecutó.
+            Si falta un dato (contacto, ubicación), pídelo. Prioriza la privacidad del usuario.
+        """.trimIndent()
+    }
+
+    private fun batteryLevel(): Int {
+        val manager = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        return manager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+    }
+
+    private fun cleanForSpeech(text: String): String = text
+        .replace(Regex("```[\\s\\S]*?```"), " bloque de código omitido. ")
+        .replace(Regex("[*_#>`]"), "")
+        .replace(Regex("\\[(.*?)\\]\\((.*?)\\)"), "$1")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
+    private fun describe(command: JarvisCommand): String = when (command) {
+        is JarvisCommand.CallContact -> "Voy a llamar a ${command.contactName}."
+        is JarvisCommand.SendMessage -> "Voy a abrir un mensaje para ${command.contactName}" +
+            (if (command.message.isNotBlank()) " con el texto: «${command.message}»." else ".")
+        else -> "Voy a ejecutar esta acción."
+    }
+
+    private fun hasMicPermission(): Boolean = ContextCompat.checkSelfPermission(
+        context, Manifest.permission.RECORD_AUDIO
+    ) == PackageManager.PERMISSION_GRANTED
+
+    private fun update(transform: (AssistantUiState) -> AssistantUiState) {
+        _state.value = transform(_state.value)
+    }
+
+    private fun toUi(entity: MessageEntity): ChatMessageUi = ChatMessageUi(
+        id = entity.id,
+        role = if (entity.role == "user") ChatRole.USER else ChatRole.ASSISTANT,
+        text = entity.content,
+        imageUri = entity.imageUri,
+        createdAt = entity.createdAt
+    )
+
+    private val speechListener = object : SpeechRecognizerManager.Listener {
+        override fun onReadyForSpeech() {
+            update {
+                it.copy(
+                    phase = AssistantPhase.LISTENING,
+                    statusDetail = "Escuchando…",
+                    amplitude = 0f,
+                    error = null
+                )
+            }
+        }
+
+        override fun onRmsChanged(level: Float) {
+            update { it.copy(amplitude = level) }
+        }
+
+        override fun onPartialResult(text: String) {
+            update { it.copy(transcript = text) }
+        }
+
+        override fun onEndOfSpeech() {
+            update { it.copy(statusDetail = "Fin de voz detectado") }
+        }
+
+        override fun onFinalResult(text: String) {
+            speechActive = false
+            update { it.copy(amplitude = 0f, transcript = text) }
+            generationJob?.cancel()
+            generationJob = scope.launch { handleInput(text, fromVoice = true) }
+        }
+
+        override fun onError(message: String, recoverable: Boolean) {
+            val continuous = _state.value.listeningMode == ListeningMode.CONTINUOUS
+            update {
+                it.copy(
+                    amplitude = 0f,
+                    phase = if (recoverable) AssistantPhase.IDLE else AssistantPhase.ERROR,
+                    statusDetail = message,
+                    error = if (!recoverable) message else null
+                )
+            }
+            if (continuous && recoverable && settings.continuousListening) {
+                restartJob?.cancel()
+                restartJob = scope.launch {
+                    delay(1200)
+                    if (_state.value.listeningMode == ListeningMode.CONTINUOUS) startListening(continuous = true)
+                }
+            } else {
+                update { it.copy(listeningMode = ListeningMode.OFF) }
+            }
+            if (!recoverable) _events.tryEmit(UiEvent.Message(message))
+        }
+    }
+}

@@ -1,0 +1,136 @@
+package com.dcm.jarvis.data.prefs
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.dcm.jarvis.domain.ai.AiProviderId
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "jarvis_settings")
+
+data class JarvisSettings(
+    val provider: AiProviderId = AiProviderId.OPENAI_COMPATIBLE,
+    val baseUrl: String = "https://api.openai.com/v1",
+    val model: String = "gpt-4o-mini",
+    val visionModel: String = "gpt-4o-mini",
+    val geminiModel: String = "gemini-2.0-flash",
+    val geminiVisionModel: String = "gemini-2.0-flash",
+    val temperature: Float = 0.7f,
+    val contextWindow: Int = 12,
+    val speakReplies: Boolean = true,
+    val ttsRate: Float = 1f,
+    val ttsPitch: Float = 1f,
+    val ttsVoice: String? = null,
+    val recognizerLocale: String = "es-ES",
+    val continuousListening: Boolean = false,
+    val saveHistory: Boolean = true,
+    val hasOpenAiKey: Boolean = false,
+    val hasGeminiKey: Boolean = false
+) {
+    val activeModel: String
+        get() = if (provider == AiProviderId.GEMINI) geminiModel else model
+    val activeVisionModel: String
+        get() = if (provider == AiProviderId.GEMINI) geminiVisionModel else visionModel
+    val hasActiveKey: Boolean
+        get() = if (provider == AiProviderId.GEMINI) hasGeminiKey else hasOpenAiKey
+}
+
+/** Ajustes persistentes de la app. Las claves API viven cifradas aparte. */
+class SettingsRepository(private val context: Context) {
+
+    private val store = context.settingsDataStore
+
+    val settings: Flow<JarvisSettings> = store.data.map { prefs ->
+        JarvisSettings(
+            provider = runCatching {
+                AiProviderId.valueOf(prefs[Keys.PROVIDER] ?: AiProviderId.OPENAI_COMPATIBLE.name)
+            }.getOrDefault(AiProviderId.OPENAI_COMPATIBLE),
+            baseUrl = prefs[Keys.BASE_URL] ?: "https://api.openai.com/v1",
+            model = prefs[Keys.MODEL] ?: "gpt-4o-mini",
+            visionModel = prefs[Keys.VISION_MODEL] ?: "gpt-4o-mini",
+            geminiModel = prefs[Keys.GEMINI_MODEL] ?: "gemini-2.0-flash",
+            geminiVisionModel = prefs[Keys.GEMINI_VISION_MODEL] ?: "gemini-2.0-flash",
+            temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
+            contextWindow = prefs[Keys.CONTEXT_WINDOW] ?: 12,
+            speakReplies = prefs[Keys.SPEAK_REPLIES] ?: true,
+            ttsRate = prefs[Keys.TTS_RATE] ?: 1f,
+            ttsPitch = prefs[Keys.TTS_PITCH] ?: 1f,
+            ttsVoice = prefs[Keys.TTS_VOICE],
+            recognizerLocale = prefs[Keys.RECOGNIZER_LOCALE] ?: "es-ES",
+            continuousListening = prefs[Keys.CONTINUOUS] ?: false,
+            saveHistory = prefs[Keys.SAVE_HISTORY] ?: true,
+            hasOpenAiKey = prefs[Keys.HAS_OPENAI_KEY] ?: false,
+            hasGeminiKey = prefs[Keys.HAS_GEMINI_KEY] ?: false
+        )
+    }
+
+    suspend fun setProvider(provider: AiProviderId) = edit { it[Keys.PROVIDER] = provider.name }
+
+    suspend fun setBaseUrl(url: String) = edit { it[Keys.BASE_URL] = url.trim() }
+
+    suspend fun setModel(model: String) = edit { it[Keys.MODEL] = model.trim() }
+
+    suspend fun setVisionModel(model: String) = edit { it[Keys.VISION_MODEL] = model.trim() }
+
+    suspend fun setGeminiModel(model: String) = edit { it[Keys.GEMINI_MODEL] = model.trim() }
+
+    suspend fun setGeminiVisionModel(model: String) = edit { it[Keys.GEMINI_VISION_MODEL] = model.trim() }
+
+    suspend fun setTemperature(value: Float) = edit { it[Keys.TEMPERATURE] = value }
+
+    suspend fun setContextWindow(value: Int) = edit { it[Keys.CONTEXT_WINDOW] = value }
+
+    suspend fun setSpeakReplies(value: Boolean) = edit { it[Keys.SPEAK_REPLIES] = value }
+
+    suspend fun setTtsRate(value: Float) = edit { it[Keys.TTS_RATE] = value }
+
+    suspend fun setTtsPitch(value: Float) = edit { it[Keys.TTS_PITCH] = value }
+
+    suspend fun setTtsVoice(voice: String?) = edit {
+        if (voice == null) it.remove(Keys.TTS_VOICE) else it[Keys.TTS_VOICE] = voice
+    }
+
+    suspend fun setRecognizerLocale(locale: String) = edit { it[Keys.RECOGNIZER_LOCALE] = locale }
+
+    suspend fun setContinuousListening(value: Boolean) = edit { it[Keys.CONTINUOUS] = value }
+
+    suspend fun setSaveHistory(value: Boolean) = edit { it[Keys.SAVE_HISTORY] = value }
+
+    suspend fun setHasKey(provider: AiProviderId, present: Boolean) = edit {
+        when (provider) {
+            AiProviderId.GEMINI -> it[Keys.HAS_GEMINI_KEY] = present
+            AiProviderId.OPENAI_COMPATIBLE -> it[Keys.HAS_OPENAI_KEY] = present
+        }
+    }
+
+    private suspend fun edit(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
+        store.edit { block(it) }
+    }
+
+    private object Keys {
+        val PROVIDER = stringPreferencesKey("provider")
+        val BASE_URL = stringPreferencesKey("base_url")
+        val MODEL = stringPreferencesKey("model")
+        val VISION_MODEL = stringPreferencesKey("vision_model")
+        val GEMINI_MODEL = stringPreferencesKey("gemini_model")
+        val GEMINI_VISION_MODEL = stringPreferencesKey("gemini_vision_model")
+        val TEMPERATURE = floatPreferencesKey("temperature")
+        val CONTEXT_WINDOW = intPreferencesKey("context_window")
+        val SPEAK_REPLIES = booleanPreferencesKey("speak_replies")
+        val TTS_RATE = floatPreferencesKey("tts_rate")
+        val TTS_PITCH = floatPreferencesKey("tts_pitch")
+        val TTS_VOICE = stringPreferencesKey("tts_voice")
+        val RECOGNIZER_LOCALE = stringPreferencesKey("recognizer_locale")
+        val CONTINUOUS = booleanPreferencesKey("continuous_listening")
+        val SAVE_HISTORY = booleanPreferencesKey("save_history")
+        val HAS_OPENAI_KEY = booleanPreferencesKey("has_openai_key")
+        val HAS_GEMINI_KEY = booleanPreferencesKey("has_gemini_key")
+    }
+}

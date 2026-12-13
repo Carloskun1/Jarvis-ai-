@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DCM JARVIS</string>
+    <string name="notification_channel_name">Asistente JARVIS</string>
+    <string name="notification_channel_description">Mantiene el asistente disponible con una notificación persistente.</string>
+    <string name="notification_title">DCM JARVIS activo</string>
+    <string name="notification_text">Escucha continua activada. Toca para volver al asistente.</string>
+</resources>
