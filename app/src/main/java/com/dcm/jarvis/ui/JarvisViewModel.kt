@@ -105,6 +105,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun setTemperature(value: Float) = viewModelScope.launch { container.settingsRepository.setTemperature(value) }
     fun setContextWindow(value: Int) = viewModelScope.launch { container.settingsRepository.setContextWindow(value) }
     fun setSpeakReplies(value: Boolean) = viewModelScope.launch { container.settingsRepository.setSpeakReplies(value) }
+    fun setLocalMode(value: Boolean) = viewModelScope.launch { container.settingsRepository.setLocalMode(value) }
+    fun setPreferOfflineRecognition(value: Boolean) = viewModelScope.launch {
+        container.settingsRepository.setPreferOfflineRecognition(value)
+    }
     fun setTtsRate(value: Float) = viewModelScope.launch { container.settingsRepository.setTtsRate(value) }
     fun setTtsPitch(value: Float) = viewModelScope.launch { container.settingsRepository.setTtsPitch(value) }
     fun setTtsVoice(value: String?) = viewModelScope.launch { container.settingsRepository.setTtsVoice(value) }

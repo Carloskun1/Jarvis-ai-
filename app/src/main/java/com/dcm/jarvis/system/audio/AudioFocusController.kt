@@ -14,7 +14,7 @@ import android.os.Build
  * baja su volumen él mismo y conserva su sesión. JARVIS nunca pausa ni detiene
  * el reproductor de otra app.
  */
-class AudioFocusController(context: Context) {
+class AudioFocusController(context: Context) : AudioSessionManager {
 
     private val audioManager =
         context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -23,7 +23,7 @@ class AudioFocusController(context: Context) {
     private var request: AudioFocusRequest? = null
 
     /** Pide foco con atenuación. Devuelve true si el sistema lo concedió. */
-    fun holdForWake(duckMedia: Boolean): Boolean {
+    override fun holdForWake(duckMedia: Boolean): Boolean {
         if (held) return true
         if (!duckMedia) return true
         val listener = AudioManager.OnAudioFocusChangeListener { }
@@ -52,7 +52,7 @@ class AudioFocusController(context: Context) {
     }
 
     /** Devuelve el foco para que el reproductor vuelva a su volumen normal. */
-    fun release() {
+    override fun release() {
         if (!held) return
         held = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -64,5 +64,5 @@ class AudioFocusController(context: Context) {
         request = null
     }
 
-    val isHolding: Boolean get() = held
+    override val isHolding: Boolean get() = held
 }

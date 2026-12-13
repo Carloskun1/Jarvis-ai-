@@ -29,6 +29,8 @@ data class JarvisSettings(
     val ttsPitch: Float = 1f,
     val ttsVoice: String? = null,
     val recognizerLocale: String = "es-ES",
+    val preferOfflineRecognition: Boolean = true,
+    val localMode: Boolean = true,
     val continuousListening: Boolean = false,
     val wakeWordEnabled: Boolean = false,
     val wakeSensitivity: Float = 0.6f,
@@ -70,6 +72,8 @@ class SettingsRepository(private val context: Context) {
             ttsPitch = prefs[Keys.TTS_PITCH] ?: 1f,
             ttsVoice = prefs[Keys.TTS_VOICE],
             recognizerLocale = prefs[Keys.RECOGNIZER_LOCALE] ?: "es-ES",
+            preferOfflineRecognition = prefs[Keys.PREFER_OFFLINE] ?: true,
+            localMode = prefs[Keys.LOCAL_MODE] ?: true,
             continuousListening = prefs[Keys.CONTINUOUS] ?: false,
             wakeWordEnabled = prefs[Keys.WAKE_ENABLED] ?: false,
             wakeSensitivity = prefs[Keys.WAKE_SENSITIVITY] ?: 0.6f,
@@ -113,6 +117,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setContinuousListening(value: Boolean) = edit { it[Keys.CONTINUOUS] = value }
 
+    suspend fun setPreferOfflineRecognition(value: Boolean) = edit { it[Keys.PREFER_OFFLINE] = value }
+
+    suspend fun setLocalMode(value: Boolean) = edit { it[Keys.LOCAL_MODE] = value }
+
     suspend fun setSaveHistory(value: Boolean) = edit { it[Keys.SAVE_HISTORY] = value }
 
     suspend fun setWakeWordEnabled(value: Boolean) = edit { it[Keys.WAKE_ENABLED] = value }
@@ -153,6 +161,8 @@ class SettingsRepository(private val context: Context) {
         val TTS_PITCH = floatPreferencesKey("tts_pitch")
         val TTS_VOICE = stringPreferencesKey("tts_voice")
         val RECOGNIZER_LOCALE = stringPreferencesKey("recognizer_locale")
+        val PREFER_OFFLINE = booleanPreferencesKey("prefer_offline_recognition")
+        val LOCAL_MODE = booleanPreferencesKey("local_mode")
         val CONTINUOUS = booleanPreferencesKey("continuous_listening")
         val WAKE_ENABLED = booleanPreferencesKey("wake_enabled")
         val WAKE_SENSITIVITY = floatPreferencesKey("wake_sensitivity")

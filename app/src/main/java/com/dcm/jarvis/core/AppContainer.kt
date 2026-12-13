@@ -7,11 +7,12 @@ import com.dcm.jarvis.data.prefs.SettingsRepository
 import com.dcm.jarvis.data.security.SecureKeyStore
 import com.dcm.jarvis.domain.ai.AiRepository
 import com.dcm.jarvis.domain.assistant.AssistantEngine
-import com.dcm.jarvis.domain.command.CommandExecutor
+import com.dcm.jarvis.system.device.AndroidActionManager
 import com.dcm.jarvis.system.device.AppLauncher
 import com.dcm.jarvis.system.device.ContactResolver
 import com.dcm.jarvis.system.device.LocationProvider
 import com.dcm.jarvis.system.device.MediaLauncher
+import com.dcm.jarvis.system.device.SystemStatus
 import com.dcm.jarvis.system.device.TorchController
 import com.dcm.jarvis.system.audio.AudioFocusController
 import com.dcm.jarvis.system.audio.MicLevelMeter
@@ -41,8 +42,10 @@ class AppContainer(context: Context) {
     val locationProvider: LocationProvider by lazy { LocationProvider(appContext) }
     val appLauncher: AppLauncher by lazy { AppLauncher(appContext) }
     val mediaLauncher: MediaLauncher by lazy { MediaLauncher(appContext) }
-    val commandExecutor: CommandExecutor by lazy {
-        CommandExecutor(appContext, torch, contacts, locationProvider, appLauncher, mediaLauncher)
+    val systemStatus: SystemStatus by lazy { SystemStatus(appContext) }
+
+    val actions: AndroidActionManager by lazy {
+        AndroidActionManager(appContext, torch, contacts, locationProvider, appLauncher, mediaLauncher, systemStatus)
     }
 
     val speech: SpeechRecognizerManager by lazy { SpeechRecognizerManager(appContext) }
@@ -67,7 +70,7 @@ class AppContainer(context: Context) {
             keyStore = keyStore,
             speech = speech,
             tts = tts,
-            executor = commandExecutor,
+            actions = actions,
             locationProvider = locationProvider,
             wake = wakeEngine,
             audioFocus = audioFocus,

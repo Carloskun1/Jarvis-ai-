@@ -1,7 +1,8 @@
 # DCM JARVIS
 
-Asistente personal para Android con interfaz holográfica, voz en español, conversación con IA
-y automatización del teléfono mediante Intents del sistema.
+Asistente personal para Android con interfaz holográfica, voz en español y automatización del
+teléfono mediante Intents del sistema. Funciona en **modo local**: interpreta y ejecuta las
+órdenes con reglas en el propio teléfono, sin proveedores de IA ni claves API.
 
 Desarrollado por DCM · DCM SOFTWARE
 Paquete: `com.dcm.jarvis` · Versión 1.0.0 · Android 8.0+ (minSdk 26, targetSdk 35)
@@ -12,21 +13,24 @@ Paquete: `com.dcm.jarvis` · Versión 1.0.0 · Android 8.0+ (minSdk 26, targetSd
 
 | Función | Estado | Qué usa |
 |---|---|---|
-| Hablar (STT español) | Real | `SpeechRecognizer` del sistema, detección de fin de habla |
+| Hablar (STT español) | Real | `SpeechRecognizer` del sistema; usa el reconocedor en el dispositivo si existe |
 | Responder hablando (TTS) | Real | `TextToSpeech`, selector de voz, velocidad y tono |
-| Conversación con IA | Real | API OpenAI-compatible o Google Gemini (clave del usuario) |
+| Modo local (sin IA) | Real, por defecto | `LocalCommandProcessor` (reglas) + `AndroidActionManager` |
+| Wake word «Jarvis» | Real, local | Porcupine: audio procesado en el teléfono |
+| Conversación con IA | Real, opcional | API OpenAI-compatible o Google Gemini (clave del usuario) |
 | Memoria contextual | Real | Historial enviado al modelo (ventana configurable) |
 | Historial local | Real | Room (borrable) |
 | Ajustes persistentes | Real | DataStore |
-| Claves API | Real | AES-GCM + AndroidKeyStore (nunca en el APK ni en el repo) |
-| Abrir apps, linterna, hora, cámara, ubicación, búsqueda web | Real | Intents, `CameraManager`, `FusedLocationProviderClient`, `ACTION_WEB_SEARCH` |
+| Claves API | Real, opcionales | AES-GCM + AndroidKeyStore (nunca en el APK ni en el repo) |
+| Abrir apps, linterna, hora, fecha, cámara, ubicación, batería, conexión, música y volumen | Real | Intents, `CameraManager`, `FusedLocationProviderClient`, `BatteryManager`, `ConnectivityManager`, `AudioManager` |
 | Llamar / WhatsApp / SMS | Real con confirmación | `ACTION_DIAL` (el usuario pulsa llamar), `wa.me`, `ACTION_SENDTO` |
 | Visión (describir fotos) | Real | CameraX + proveedor con visión (base64) |
 | Servicio en primer plano | Real, opcional | `startForeground` tipo `microphone`, notificación persistente |
 | Arranque animado + núcleo reactivo | Real | Compose Canvas, animación ligada al estado del asistente |
 
-**No hay IA simulada.** Todas las respuestas de conversación proceden del proveedor configurado.
-Si no hay clave o no hay red, la app lo dice y solo funcionan los comandos locales del teléfono.
+**Modo local por defecto.** Las órdenes se interpretan con reglas en el teléfono y se ejecutan con
+APIs nativas: no requieren clave, cuenta ni conexión. La IA es opcional y solo se usa para la
+conversación libre cuando el usuario la activa y configura.
 
 ---
 
@@ -34,8 +38,9 @@ Si no hay clave o no hay red, la app lo dice y solo funcionan los comandos local
 
 - Android Studio Ladybug o superior (o JDK 17 + Android SDK 35).
 - Dispositivo u emulador con Android 8.0 (API 26) o superior.
-- Conexión a Internet para la conversación con IA y la búsqueda web.
-- Una clave API de OpenAI (o cualquier endpoint compatible) **o** de Google Gemini.
+- Ningún proveedor de IA para el modo local: los comandos del teléfono funcionan sin red.
+- Conexión a Internet solo para la conversación con IA opcional, el análisis de imágenes y la búsqueda web.
+- Clave API de OpenAI (o compatible) **o** de Google Gemini, solo si quieres activar la conversación con IA.
 
 ---
 
@@ -94,9 +99,11 @@ Descarga: pestaña **Actions** › última ejecución › **Artifacts**.
 
 ---
 
-## 5. Configurar la IA
+## 5. Configurar la IA (opcional)
 
-Abre **Ajustes › Inteligencia artificial** dentro de la app.
+La app funciona completa sin proveedor de IA. Si quieres conversación libre, abre
+**Ajustes › Inteligencia artificial (opcional)** y desactiva antes «Solo comandos locales (sin IA)»:
+las frases que no sean comandos del teléfono se enviarán al proveedor configurado.
 
 **OpenAI o compatible** (OpenAI, Azure OpenAI, Groq, OpenRouter, Ollama/LM Studio expuesto en red):
 
@@ -145,17 +152,23 @@ Privacidad:
 ## 7. Comandos de voz/texto que se ejecutan sin IA
 
 - «abre WhatsApp / YouTube / <app instalada>»
-- «llama a <contacto>» (abre el marcador con el número)
-- «envía un mensaje a <contacto>» / «WhatsApp a <contacto>»
-- «reproduce música»
+- «llama a <contacto>» / «prepara una llamada a <contacto>» (abre el marcador con el número)
+- «envía un mensaje a <contacto> diciendo <texto>» / «prepara un mensaje a <contacto>»
+- «reproduce música» / «pausa la música» / «reanuda la música» / «dale play»
+- «sube / baja el volumen»
 - «qué hora es» / «qué día es hoy»
+- «cuánta batería tengo»
+- «¿tengo internet?» / «estado de la conexión»
 - «activa / desactiva la linterna»
 - «abre la cámara»
 - «dónde estoy» / «consulta mi ubicación»
-- «busca en Internet <tema>»
-- «nueva conversación», «deja de hablar»
+- «busca en Internet <tema>» (esta sí necesita red)
+- «inicia / detén el modo escucha»
+- «nueva conversación», «silencio»
 
-Todo lo demás se envía al modelo de IA configurado, que responde en español y mantiene el contexto.
+Con el modo local activo, cualquier otra frase responde «No he entendido el comando» y explica qué
+sí puede hacer, sin abrir conexiones a ningún proveedor. Si activas la IA opcional, esas frases
+continúan hacia el modelo configurado, que responde en español y mantiene el contexto.
 
 ---
 
@@ -171,13 +184,15 @@ app/src/main/java/com/dcm/jarvis/
 │   ├── security/SecureKeyStore.kt       AES-GCM + AndroidKeyStore
 │   └── conversation/                    persistencia de mensajes
 ├── domain/
-│   ├── ai/                              proveedores OpenAI-compatible y Gemini
-│   ├── command/                         intérprete y ejecutor de comandos
+│   ├── ai/                              proveedores OpenAI-compatible y Gemini (opcional)
+│   ├── local/                           LocalCommandProcessor, LocalCommand, VoiceResponseEngine
 │   └── assistant/                       máquina de estados del asistente
 ├── system/
-│   ├── speech/                          SpeechRecognizer y TextToSpeech
-│   ├── device/                          linterna, apps, contactos, ubicación, medios
-│   └── service/                         servicio en primer plano + notificación
+│   ├── speech/                          SpeechRecognitionEngine, SpeechRecognizer y TextToSpeech
+│   ├── device/                          AndroidActionManager, SystemStatus, linterna, apps, contactos, ubicación, medios
+│   ├── audio/                           AudioSessionManager (foco con atenuación)
+│   ├── wake/                            WakeWordEngine + PorcupineWakeWordEngine
+│   └── service/                         JarvisForegroundService (servicio del asistente) + notificación
 └── ui/                                  Compose: tema, componentes, pantallas, navegación
 ```
 
@@ -190,12 +205,17 @@ coordina voz, comandos y IA. La app no depende de servicios de Google Play para 
 ## 9. Límites conocidos
 
 - El reconocimiento de voz depende del motor del teléfono; sin Google/Speech Services no funciona.
+- El reconocimiento sin conexión solo existe desde Android 12 y si el teléfono trae el modelo de
+  español: la app lo detecta, lo usa cuando está disponible y lo indica en Ajustes › Modo local.
+  Si no existe, el dictado puede usar la red del sistema; los comandos y respuestas locales siguen
+  sin enviar audio ni texto a proveedores de IA.
 - Las voces TTS disponibles dependen de las instaladas en el sistema.
 - El servicio «Siempre activo» abre el micrófono brevemente por turnos; Android no permite
   escucha continua sin mostrar el aviso de micrófono.
-- La reproducción de música delega en la app de música del sistema.
+- La reproducción de música delega en la app de música del sistema; «reanuda» envía la tecla
+  multimedia y depende de que el reproductor la acepte.
 - No hay modelo local incluido; la arquitectura (`AiRepository` + `AiProviderId`) permite añadir
-  uno implementando el mismo contrato.
+  uno implementando el mismo contrato, y el modo local no lo necesita.
 - El APK de depuración usa el sufijo `.debug` y no sustituye a la versión release firmada.
 
 ---

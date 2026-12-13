@@ -18,9 +18,10 @@ import com.dcm.jarvis.domain.ai.AiRepository
 import com.dcm.jarvis.domain.ai.ChatRole
 import com.dcm.jarvis.domain.ai.ChatTurn
 import com.dcm.jarvis.domain.ai.NetworkUtils
-import com.dcm.jarvis.domain.command.CommandExecutor
-import com.dcm.jarvis.domain.command.CommandParser
-import com.dcm.jarvis.domain.command.JarvisCommand
+import com.dcm.jarvis.domain.local.LocalCommand
+import com.dcm.jarvis.domain.local.LocalCommandProcessor
+import com.dcm.jarvis.domain.local.VoiceResponseEngine
+import com.dcm.jarvis.system.device.AndroidActionManager
 import com.dcm.jarvis.system.device.LocationProvider
 import com.dcm.jarvis.system.device.PlaceFix
 import com.dcm.jarvis.system.speech.SpeechRecognizerManager
@@ -58,7 +59,7 @@ data class ChatMessageUi(
 )
 
 data class PendingAction(
-    val command: JarvisCommand,
+    val command: LocalCommand,
     val description: String
 )
 
@@ -90,7 +91,9 @@ data class AssistantUiState(
     val wakeSensitivity: Float = 0.6f,
     val micTestActive: Boolean = false,
     val micLevel: Float = 0f,
-    val micTestResult: String? = null
+    val micTestResult: String? = null,
+    val localMode: Boolean = true,
+    val onDeviceRecognitionAvailable: Boolean = false
 )
 
 /**
@@ -106,7 +109,7 @@ class AssistantEngine(
     private val keyStore: SecureKeyStore,
     private val speech: SpeechRecognizerManager,
     private val tts: TtsManager,
-    private val executor: CommandExecutor,
+    private val actions: AndroidActionManager,
     private val locationProvider: LocationProvider,
     private val wake: WakeWordEngine,
     private val audioFocus: AudioFocusController,
@@ -179,7 +182,9 @@ class AssistantEngine(
                 update {
                     it.copy(
                         online = NetworkUtils.isOnline(context),
-                        wakeSensitivity = incoming.wakeSensitivity
+                        wakeSensitivity = incoming.wakeSensitivity,
+                        localMode = incoming.localMode,
+                        onDeviceRecognitionAvailable = speech.isOnDeviceAvailable
                     )
                 }
                 if (!autoStartChecked) {
@@ -272,7 +277,7 @@ class AssistantEngine(
                 listeningMode = if (continuous) ListeningMode.CONTINUOUS else ListeningMode.ONCE
             )
         }
-        speech.start(settings.recognizerLocale, speechListener)
+        speech.start(settings.recognizerLocale, settings.preferOfflineRecognition, speechListener)
     }
 
     fun stopListening() {
@@ -497,7 +502,7 @@ class AssistantEngine(
                     amplitude = 0f
                 )
             }
-            speech.start(settings.recognizerLocale, speechListener)
+            speech.start(settings.recognizerLocale, settings.preferOfflineRecognition, speechListener)
         }
     }
 
@@ -540,10 +545,10 @@ class AssistantEngine(
                 finishWithSpeech(message)
                 return@launch
             }
-            val result = withContext(Dispatchers.IO) { executor.execute(pending.command) }
+            val result = withContext(Dispatchers.IO) { actions.execute(pending.command) }
             appendAssistant(result.message, isError = !result.success)
             result.route?.let { _events.tryEmit(UiEvent.OpenRoute(it)) }
-            finishWithSpeech(result.message)
+            finishWithSpeech(VoiceResponseEngine.spokenFor(pending.command, result.success) ?: result.message)
         }
     }
 
@@ -680,17 +685,30 @@ class AssistantEngine(
         }
         appendMessage(ChatRole.USER, text)
 
-        when (val command = CommandParser.parse(text)) {
-            is JarvisCommand.None -> askAi(text)
+        when (val command = LocalCommandProcessor.process(text)) {
+            LocalCommand.Unknown -> respondUnknown(text)
 
-            is JarvisCommand.StopSpeaking -> {
+            LocalCommand.StopSpeaking -> {
                 tts.stop()
                 update { it.copy(phase = AssistantPhase.IDLE, statusDetail = "En silencio", busy = false) }
             }
 
-            is JarvisCommand.NewConversation -> {
+            LocalCommand.NewConversation -> {
                 startConversationInline()
                 update { it.copy(busy = false, phase = AssistantPhase.IDLE) }
+            }
+
+            LocalCommand.StartListening -> {
+                appendAssistant("${VoiceResponseEngine.LISTENING_ON}: te escucho. Di «Jarvis» y tu orden.")
+                update { it.copy(busy = false, pending = null) }
+                startListening(continuous = true)
+            }
+
+            LocalCommand.StopListening -> {
+                stopListening()
+                val message = "${VoiceResponseEngine.LISTENING_OFF}."
+                appendAssistant(message)
+                finishWithSpeech(message)
             }
 
             else -> {
@@ -705,13 +723,30 @@ class AssistantEngine(
                     }
                     speakInternal("Necesito tu confirmación en la pantalla para continuar.")
                 } else {
-                    val result = withContext(Dispatchers.IO) { executor.execute(command) }
+                    val result = withContext(Dispatchers.IO) { actions.execute(command) }
                     appendAssistant(result.message, isError = !result.success)
                     result.route?.let { _events.tryEmit(UiEvent.OpenRoute(it)) }
-                    finishWithSpeech(result.message)
+                    finishWithSpeech(VoiceResponseEngine.spokenFor(command, result.success) ?: result.message)
                 }
             }
         }
+    }
+
+    /**
+     * Modo local: ninguna frase se envía fuera del teléfono. Si el usuario
+     * activó la IA opcional, la frase continúa hacia el proveedor configurado.
+     */
+    private suspend fun respondUnknown(text: String) {
+        if (!settings.localMode) {
+            askAi(text)
+            return
+        }
+        val message = "No he entendido el comando. En modo local ejecuto órdenes del teléfono sin Internet ni claves: " +
+            "«abre WhatsApp», «sube el volumen», «pausa la música», «enciende la linterna», «cuánta batería tengo», " +
+            "«dime la hora» o «inicia el modo escucha». Para conversación libre, activa la IA opcional en Ajustes."
+        update { it.copy(phase = AssistantPhase.IDLE, busy = false, statusDetail = "Modo local") }
+        appendAssistant(message, isError = true)
+        speakInternal(VoiceResponseEngine.NOT_UNDERSTOOD)
     }
 
     private suspend fun startConversationInline() {
@@ -898,9 +933,9 @@ class AssistantEngine(
         .replace(Regex("\\s+"), " ")
         .trim()
 
-    private fun describe(command: JarvisCommand): String = when (command) {
-        is JarvisCommand.CallContact -> "Voy a llamar a ${command.contactName}."
-        is JarvisCommand.SendMessage -> "Voy a abrir un mensaje para ${command.contactName}" +
+    private fun describe(command: LocalCommand): String = when (command) {
+        is LocalCommand.CallContact -> "Voy a llamar a ${command.contactName}."
+        is LocalCommand.SendMessage -> "Voy a abrir un mensaje para ${command.contactName}" +
             (if (command.message.isNotBlank()) " con el texto: «${command.message}»." else ".")
         else -> "Voy a ejecutar esta acción."
     }

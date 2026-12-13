@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.dcm.jarvis.domain.ai.AiProviderId
 import com.dcm.jarvis.system.wake.WakeEngineState
 import com.dcm.jarvis.ui.JarvisViewModel
@@ -93,9 +94,80 @@ fun SettingsScreen(
                     .navigationBarsPadding()
                     .padding(horizontal = Spacing.md)
             ) {
-                SectionLabel("Inteligencia artificial")
+                SectionLabel("Modo local")
                 GlassPanel(Modifier.fillMaxWidth()) {
                     Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (settings.localMode) JarvisPalette.Accent else JarvisPalette.Cyan)
+                            )
+                            Text(
+                                text = if (settings.localMode) "MODO LOCAL ACTIVO" else "MODO IA",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (settings.localMode) JarvisPalette.Accent else JarvisPalette.Cyan,
+                                letterSpacing = 1.6.sp
+                            )
+                        }
+                        Spacer(Modifier.height(Spacing.xs))
+                        Text(
+                            text = if (settings.localMode) {
+                                "Las órdenes se interpretan en el teléfono con reglas y palabras clave. " +
+                                    "No se envía audio ni texto a ningún proveedor y no hace falta ninguna clave API."
+                            } else {
+                                "Las frases que no son comandos locales se envían al proveedor de IA configurado abajo."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = JarvisPalette.TextSecondary
+                        )
+                        Spacer(Modifier.height(Spacing.sm))
+                        SettingRow(
+                            title = "Solo comandos locales (sin IA)",
+                            description = "Activo por defecto: apps, música, volumen, linterna, batería y conexión funcionan sin Internet.",
+                            checked = settings.localMode
+                        ) { viewModel.setLocalMode(it) }
+                        SettingRow(
+                            title = "Preferir reconocimiento sin conexión",
+                            description = if (assistant.onDeviceRecognitionAvailable) {
+                                "Android ofrece reconocimiento en el dispositivo; JARVIS lo usa cuando está disponible."
+                            } else {
+                                "Este teléfono no ofrece reconocimiento en el dispositivo: el sistema puede usar la red para dictar."
+                            },
+                            checked = settings.preferOfflineRecognition
+                        ) { viewModel.setPreferOfflineRecognition(it) }
+                        Spacer(Modifier.height(Spacing.xs))
+                        InfoRow("Palabra clave", "Porcupine · local")
+                        InfoRow("Reconocimiento", "Android · español")
+                        InfoRow("Idioma", settings.recognizerLocale)
+                        InfoRow(
+                            "En el dispositivo",
+                            if (assistant.onDeviceRecognitionAvailable) "Disponible" else "No disponible"
+                        )
+                        Spacer(Modifier.height(Spacing.xs))
+                        Text(
+                            "Con el modo local activo, JARVIS no abre conexiones a proveedores de IA: la batería, la " +
+                                "conexión y los comandos se resuelven en el teléfono.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = JarvisPalette.TextTertiary
+                        )
+                    }
+                }
+                Spacer(Modifier.height(Spacing.lg))
+
+                SectionLabel("Inteligencia artificial (opcional)")
+                GlassPanel(Modifier.fillMaxWidth()) {
+                    Column {
+                        Text(
+                            "Opcional. Con el modo local activo no se usa ninguna clave ni se envía nada a la nube.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = JarvisPalette.TextTertiary
+                        )
+                        Spacer(Modifier.height(Spacing.sm))
                         Text("Proveedor", style = MaterialTheme.typography.bodyLarge, color = JarvisPalette.TextPrimary)
                         Spacer(Modifier.height(Spacing.xs))
                         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
@@ -441,8 +513,10 @@ fun SettingsScreen(
                         InfoRow("Android mínimo", "8.0 (API 26)")
                         Spacer(Modifier.height(Spacing.xs))
                         Text(
-                            "Requieren Internet: conversación con IA, análisis de imágenes y búsqueda contextual. " +
-                                "Funcionan sin conexión: linterna, hora, abrir apps instaladas y control de voz del sistema.",
+                            "Con el modo local activo, todo lo que ejecuta JARVIS ocurre en el teléfono: abrir apps, " +
+                                "música, volumen, linterna, batería, conexión, hora, fecha, cámara y ubicación. " +
+                                "Solo la conversación libre con IA, el análisis de imágenes y la búsqueda en Internet " +
+                                "necesitan red y un proveedor configurado.",
                             style = MaterialTheme.typography.labelSmall,
                             color = JarvisPalette.TextTertiary
                         )

@@ -66,10 +66,23 @@ class MediaLauncher(private val context: Context) {
     }.getOrNull()
 
     /** Pausa el reproductor activo con una tecla multimedia; no cierra su sesión. */
-    fun pauseMusic(): Boolean = runCatching {
-        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
-        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+    fun pauseMusic(): Boolean {
+        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+        return true
+    }
+
+    /**
+     * Reanuda o alterna la reproducción con la tecla multimedia del sistema.
+     * Devuelve si la orden llegó a AudioManager; el reproductor decide si la aplica.
+     */
+    fun resumeMusic(): Boolean = runCatching {
+        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
         true
     }.getOrDefault(false)
+
+    private fun dispatchMediaKey(keyCode: Int) {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+    }
 }

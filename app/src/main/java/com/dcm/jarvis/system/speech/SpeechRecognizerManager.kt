@@ -2,6 +2,7 @@ package com.dcm.jarvis.system.speech
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,45 +16,45 @@ import java.util.Locale
  * hilo principal (requisito de la API). Gestiona detección de fin de voz,
  * niveles de audio para el núcleo y traducción de errores a español.
  */
-class SpeechRecognizerManager(private val context: Context) {
+class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionEngine {
 
-    interface Listener {
-        fun onReadyForSpeech()
-        fun onRmsChanged(level: Float)
-        fun onPartialResult(text: String)
-        fun onEndOfSpeech()
-        fun onFinalResult(text: String)
-        fun onError(message: String, recoverable: Boolean)
-    }
+    interface Listener : SpeechRecognitionEngine.Listener
 
     private val handler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
-    private var listener: Listener? = null
+    private var recognizerOnDevice = false
+    private var listener: SpeechRecognitionEngine.Listener? = null
     private var localeTag: String = "es-ES"
     private var active = false
 
-    val isAvailable: Boolean
+    override val isAvailable: Boolean
         get() = SpeechRecognizer.isRecognitionAvailable(context)
 
-    fun updateListener(listener: Listener?) {
+    /** Solo desde Android 12 el sistema expone un reconocedor que trabaja sin red. */
+    override val isOnDeviceAvailable: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
+
+    fun updateListener(listener: SpeechRecognitionEngine.Listener?) {
         this.listener = listener
     }
 
-    fun start(tag: String, listener: Listener) {
+    override fun start(localeTag: String, preferOffline: Boolean, listener: SpeechRecognitionEngine.Listener) {
         this.listener = listener
-        this.localeTag = tag
-        handler.post { startInternal(tag) }
+        this.localeTag = localeTag
+        handler.post { startInternal(localeTag, preferOffline) }
     }
 
-    private fun startInternal(tag: String) {
+    private fun startInternal(tag: String, preferOffline: Boolean) {
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             listener?.onError("Este dispositivo no tiene un servicio de reconocimiento de voz instalado.", false)
             return
         }
-        if (recognizer == null) {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
-                setRecognitionListener(recognitionListener)
-            }
+        val onDevice = preferOffline && isOnDeviceAvailable
+        val engine = ensureRecognizer(onDevice)
+        if (engine == null) {
+            listener?.onError("No pude crear el reconocedor de voz de este teléfono.", false)
+            return
         }
         val locale = Locale.forLanguageTag(tag)
 
@@ -67,13 +68,33 @@ class SpeechRecognizerManager(private val context: Context) {
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1200L)
+            if (onDevice) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         }
         active = true
-        runCatching { recognizer?.startListening(intent) }
+        runCatching { engine.startListening(intent) }
             .onFailure {
                 active = false
                 listener?.onError("No se pudo iniciar el micrófono: ${it.message ?: "error desconocido"}", true)
             }
+    }
+
+    private fun ensureRecognizer(onDevice: Boolean): SpeechRecognizer? {
+        recognizer?.let { current ->
+            if (recognizerOnDevice == onDevice) return current
+            runCatching { current.destroy() }
+            recognizer = null
+        }
+        val created = runCatching {
+            if (onDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(context)
+            }
+        }.getOrNull() ?: return null
+        created.setRecognitionListener(recognitionListener)
+        recognizer = created
+        recognizerOnDevice = onDevice
+        return created
     }
 
     fun stop() {
@@ -83,7 +104,7 @@ class SpeechRecognizerManager(private val context: Context) {
         }
     }
 
-    fun cancel() {
+    override fun cancel() {
         active = false
         handler.post {
             runCatching { recognizer?.cancel() }
@@ -95,6 +116,7 @@ class SpeechRecognizerManager(private val context: Context) {
         handler.post {
             runCatching { recognizer?.destroy() }
             recognizer = null
+            recognizerOnDevice = false
         }
     }
 

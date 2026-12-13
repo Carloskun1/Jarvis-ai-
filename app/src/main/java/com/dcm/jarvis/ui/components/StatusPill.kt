@@ -7,12 +7,16 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,8 +24,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.dcm.jarvis.domain.assistant.AssistantPhase
 import com.dcm.jarvis.ui.theme.JarvisPalette
 import com.dcm.jarvis.ui.theme.Spacing
@@ -77,6 +84,40 @@ fun StatusPill(
             text = phaseLabel(phase),
             style = MaterialTheme.typography.labelMedium,
             color = color
+        )
+    }
+}
+
+/**
+ * Cápsula de modo. Dice de un vistazo si JARVIS responde solo con reglas
+ * locales o si el usuario activó el proveedor de IA opcional.
+ */
+@Composable
+fun LocalModeChip(
+    local: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val color = if (local) JarvisPalette.Accent else JarvisPalette.Cyan
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.10f))
+            .border(1.dp, color.copy(alpha = 0.42f), RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .heightIn(min = 36.dp)
+            .padding(horizontal = Spacing.sm, vertical = Spacing.xxs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+    ) {
+        Box(Modifier.size(6.dp).background(color, CircleShape))
+        Text(
+            text = if (local) "MODO LOCAL ACTIVO" else "MODO IA",
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            letterSpacing = 1.4.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

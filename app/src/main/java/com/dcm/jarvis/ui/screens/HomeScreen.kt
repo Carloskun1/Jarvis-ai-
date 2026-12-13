@@ -70,6 +70,7 @@ import com.dcm.jarvis.ui.JarvisViewModel
 import com.dcm.jarvis.ui.components.BrandMark
 import com.dcm.jarvis.ui.components.GlassPanel
 import com.dcm.jarvis.ui.components.HoloCore
+import com.dcm.jarvis.ui.components.LocalModeChip
 import com.dcm.jarvis.ui.components.StarField
 import com.dcm.jarvis.ui.components.StatusPill
 import com.dcm.jarvis.ui.components.TypingDots
@@ -145,6 +146,9 @@ private fun CompactHome(
             StatusPill(state.phase)
         }
 
+        Spacer(Modifier.height(Spacing.xs))
+        LocalModeChip(local = state.localMode, onClick = { onNavigate("settings") })
+
         Spacer(Modifier.height(Spacing.md))
         HomeHero(compact = true, showBody = maxHeight >= 720.dp)
         Spacer(Modifier.height(Spacing.md))
@@ -200,6 +204,9 @@ private fun ShortHome(
             StatusPill(state.phase)
         }
 
+        Spacer(Modifier.height(Spacing.xs))
+        LocalModeChip(local = state.localMode, onClick = { onNavigate("settings") })
+
         Spacer(Modifier.height(Spacing.md))
         HomeHero(compact = true, showBody = false)
         Spacer(Modifier.height(Spacing.sm))
@@ -252,6 +259,8 @@ private fun WideHome(
                 Spacer(Modifier.weight(1f))
                 StatusPill(state.phase)
             }
+            Spacer(Modifier.height(Spacing.xs))
+            LocalModeChip(local = state.localMode, onClick = { onNavigate("settings") })
             Spacer(Modifier.height(Spacing.lg))
             HomeHero(compact = false)
             Spacer(Modifier.height(Spacing.md))

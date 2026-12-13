@@ -1,6 +1,10 @@
 package com.dcm.jarvis.domain.command
 
-/** Comandos locales que JARVIS ejecuta en el dispositivo sin pasar por la IA. */
+/**
+ * Vocabulario de comandos del dispositivo que se mantiene por compatibilidad.
+ * El intérprete real es [com.dcm.jarvis.domain.local.LocalCommandProcessor]; esta
+ * API se conserva para el código y las pruebas que ya la usaban.
+ */
 sealed interface JarvisCommand {
 
     val requiresConfirmation: Boolean get() = false
@@ -14,8 +18,10 @@ sealed interface JarvisCommand {
     }
     data class PlayMusic(val query: String?) : JarvisCommand
     data object PauseMusic : JarvisCommand
+    data object ResumeMusic : JarvisCommand
     data class AdjustVolume(val raise: Boolean) : JarvisCommand
     data object TellTime : JarvisCommand
+    data object TellDate : JarvisCommand
     data class Torch(val turnOn: Boolean) : JarvisCommand
     data object OpenCamera : JarvisCommand
     data object ReportLocation : JarvisCommand
