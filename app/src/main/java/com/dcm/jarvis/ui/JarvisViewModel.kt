@@ -15,6 +15,7 @@ import com.dcm.jarvis.domain.assistant.UiEvent
 import com.dcm.jarvis.system.device.ImageEncoder
 import com.dcm.jarvis.system.device.PlaceFix
 import com.dcm.jarvis.system.service.ForegroundServiceController
+import com.dcm.jarvis.system.wake.WakeWordEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -110,17 +111,61 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun setLocale(value: String) = viewModelScope.launch { container.settingsRepository.setRecognizerLocale(value) }
     fun setSaveHistory(value: Boolean) = viewModelScope.launch { container.settingsRepository.setSaveHistory(value) }
 
-    fun setContinuousService(enabled: Boolean) {
+    fun setContinuousListening(value: Boolean) =
+        viewModelScope.launch { container.settingsRepository.setContinuousListening(value) }
+
+    fun setWakeEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            container.settingsRepository.setContinuousListening(enabled)
+            container.settingsRepository.setWakeWordEnabled(enabled)
             val context = getApplication<Application>()
             if (enabled) {
-                ForegroundServiceController.start(context)
+                if (engine.startWakeListening()) ForegroundServiceController.start(context)
             } else {
                 ForegroundServiceController.stop(context)
-                engine.stopListening()
+                engine.stopWakeListening()
             }
         }
+    }
+
+    fun setWakeSensitivity(value: Float) =
+        viewModelScope.launch { container.settingsRepository.setWakeSensitivity(value) }
+
+    fun setWakeResponse(value: String) =
+        viewModelScope.launch { container.settingsRepository.setWakeResponse(value) }
+
+    fun setDuckMedia(value: Boolean) =
+        viewModelScope.launch { container.settingsRepository.setDuckMediaWhileListening(value) }
+
+    fun setWakeAnswerLocked(value: Boolean) =
+        viewModelScope.launch { container.settingsRepository.setWakeAnswerWhileLocked(value) }
+
+    fun saveWakeKey(key: String, onDone: () -> Unit = {}) {
+        engine.saveWakeAccessKey(key)
+        onDone()
+    }
+
+    fun clearWakeKey() = engine.saveWakeAccessKey("")
+
+    fun hasWakeKey(): Boolean =
+        !container.keyStore.read(WakeWordEngine.KEY_NAME).isNullOrBlank()
+
+    fun testMicrophone() = engine.testMicrophone()
+
+    /** Prueba audible del sistema: dice la respuesta de activación sin consultar a Gemini. */
+    fun testWakeResponse() {
+        val s = settings.value
+        val text = s.wakeResponse.ifBlank { "A sus órdenes" }
+        engine.ttsManager.speak(text, s.ttsRate, s.ttsPitch, s.ttsVoice)
+    }
+
+    fun openWakeKeyConsole() {
+        openUrl(com.dcm.jarvis.system.wake.WakeWordEngine.KEY_HELP_URL)
+    }
+
+    fun openBatterySettings() {
+        val intent = android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { getApplication<Application>().startActivity(intent) }
     }
 
     fun refreshLocation() {

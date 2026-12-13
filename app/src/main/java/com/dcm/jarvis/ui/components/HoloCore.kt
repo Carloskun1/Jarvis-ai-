@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.dcm.jarvis.domain.assistant.AssistantPhase
 import com.dcm.jarvis.ui.theme.JarvisPalette
+import com.dcm.jarvis.ui.theme.rememberReducedMotion
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -47,7 +48,9 @@ fun HoloCore(
     onTap: () -> Unit = {}
 ) {
     var seconds by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(Unit) {
+    val reducedMotion = rememberReducedMotion()
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) return@LaunchedEffect
         var start = 0L
         while (true) {
             withFrameNanos { now ->

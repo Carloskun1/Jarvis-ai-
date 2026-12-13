@@ -13,6 +13,8 @@ sealed interface JarvisCommand {
         override val requiresConfirmation = true
     }
     data class PlayMusic(val query: String?) : JarvisCommand
+    data object PauseMusic : JarvisCommand
+    data class AdjustVolume(val raise: Boolean) : JarvisCommand
     data object TellTime : JarvisCommand
     data class Torch(val turnOn: Boolean) : JarvisCommand
     data object OpenCamera : JarvisCommand

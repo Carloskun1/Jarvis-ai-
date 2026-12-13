@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import com.dcm.jarvis.domain.assistant.AssistantPhase
 import com.dcm.jarvis.ui.theme.JarvisPalette
 import com.dcm.jarvis.ui.theme.Spacing
+import com.dcm.jarvis.ui.theme.rememberReducedMotion
 
 fun phaseColor(phase: AssistantPhase): Color = when (phase) {
     AssistantPhase.IDLE -> JarvisPalette.Accent
@@ -51,6 +52,7 @@ fun StatusPill(
     modifier: Modifier = Modifier
 ) {
     val color by animateColorAsState(phaseColor(phase), tween(300), label = "estadoColor")
+    val reducedMotion = rememberReducedMotion()
     val transition = rememberInfiniteTransition(label = "pulso")
     val pulse by transition.animateFloat(
         initialValue = 0.45f,
@@ -68,7 +70,7 @@ fun StatusPill(
         Box(
             Modifier
                 .size(7.dp)
-                .alpha(if (phase == AssistantPhase.IDLE) 1f else pulse)
+                .alpha(if (phase == AssistantPhase.IDLE || reducedMotion) 1f else pulse)
                 .background(color, CircleShape)
         )
         Text(

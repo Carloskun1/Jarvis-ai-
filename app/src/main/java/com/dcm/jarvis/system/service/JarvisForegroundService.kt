@@ -6,71 +6,133 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.dcm.jarvis.JarvisApplication
 import com.dcm.jarvis.system.MicPermission
+import com.dcm.jarvis.system.wake.WakeEngineState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /**
- * Servicio en primer plano que mantiene el micrófono y el asistente activos
- * cuando el usuario lo pide explícitamente. Muestra notificación persistente
- * con acción para detenerlo. No finge escuchar si no puede usar el micrófono.
+ * Servicio en primer plano que mantiene la escucha por palabra clave.
+ *
+ * Solo escucha el micrófono mientras el usuario ha activado la función; el
+ * audio se procesa en el dispositivo con el motor local. La notificación
+ * persistente muestra el estado real del motor y permite detenerlo, y el
+ * servicio no se anuncia como «escuchando» si falta la clave o el permiso.
  */
 class JarvisForegroundService : Service() {
 
     companion object {
         const val ACTION_START = "com.dcm.jarvis.action.START"
         const val ACTION_STOP = "com.dcm.jarvis.action.STOP"
+        private const val WAKE_LOCK_TAG = "DCM:JarvisWakeWord"
     }
 
     private val container get() = (application as JarvisApplication).container
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var statusJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            container.engine.stopListening()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            stopListening()
             return START_NOT_STICKY
         }
 
         if (!MicPermission.granted(this)) {
+            JarvisNotifications.postProblem(this, "Falta el permiso de micrófono: JARVIS no puede escuchar.")
             stopSelf()
             return START_NOT_STICKY
         }
-        val notification = JarvisNotifications.build(this, listening = true)
+
         val started = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     JarvisNotifications.NOTIFICATION_ID,
-                    notification,
+                    JarvisNotifications.build(this, WakeEngineState.STARTING, "Iniciando motor de palabra clave…"),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 )
             } else {
-                startForeground(JarvisNotifications.NOTIFICATION_ID, notification)
+                startForeground(
+                    JarvisNotifications.NOTIFICATION_ID,
+                    JarvisNotifications.build(this, WakeEngineState.STARTING, "Iniciando motor de palabra clave…")
+                )
             }
         }.isSuccess
         if (!started) {
             stopSelf()
             return START_NOT_STICKY
         }
-        container.engine.startListening(continuous = true)
+
+        acquireWakeLock()
+        container.engine.startWakeListening()
+        observeEngine()
         return START_STICKY
     }
 
+    private fun observeEngine() {
+        statusJob?.cancel()
+        statusJob = serviceScope.launch {
+            container.wakeEngine.state
+                .map { it.state to it.detail }
+                .distinctUntilChanged()
+                .collect { (state, detail) ->
+                    if (state == WakeEngineState.LISTENING) acquireWakeLock() else releaseWakeLock()
+                    JarvisNotifications.update(this@JarvisForegroundService, state, detail)
+                }
+        }
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val manager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        wakeLock = manager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
+            setReferenceCounted(false)
+            runCatching { acquire(6 * 60 * 60 * 1000L) }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+        wakeLock = null
+    }
+
+    private fun stopListening() {
+        container.engine.stopWakeListening()
+        serviceScope.launch { container.settingsRepository.setWakeWordEnabled(false) }
+        releaseWakeLock()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     override fun onDestroy() {
-        container.engine.stopListening()
+        statusJob?.cancel()
+        releaseWakeLock()
+        container.engine.stopWakeListening()
+        serviceScope.cancel()
         super.onDestroy()
     }
 }
 
-/** Arranca o detiene el servicio desde la interfaz (nunca en segundo plano). */
+/** Arranca o detiene el servicio desde la interfaz o desde el arranque del teléfono. */
 object ForegroundServiceController {
 
     fun start(context: Context) {
         val intent = Intent(context, JarvisForegroundService::class.java)
             .setAction(JarvisForegroundService.ACTION_START)
-        ContextCompat.startForegroundService(context, intent)
+        runCatching { ContextCompat.startForegroundService(context, intent) }
     }
 
     fun stop(context: Context) {

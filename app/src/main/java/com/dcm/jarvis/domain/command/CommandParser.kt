@@ -73,6 +73,20 @@ object CommandParser {
             return JarvisCommand.SendMessage(rest, "")
         }
 
+        if (Regex("\\b(pausa|pausar|deten|detener|para)\\s+(la\\s+)?(musica|cancion|reproduccion)\\b").containsMatchIn(text)) {
+            return JarvisCommand.PauseMusic
+        }
+
+        if (Regex("\\b(sube|subele|subir|aumenta|aumentar|mas)\\b[^.]*\\b(volumen|audio|sonido)\\b").containsMatchIn(text)) {
+            return JarvisCommand.AdjustVolume(raise = true)
+        }
+
+        if (Regex("\\b(baja|bajale|bajar|disminuye|disminuir|menos)\\b[^.]*\\b(volumen|audio|sonido)\\b").containsMatchIn(text) ||
+            Regex("\\b(baja|bajale|bajar)\\s+(la\\s+)?musica\\b").containsMatchIn(text)
+        ) {
+            return JarvisCommand.AdjustVolume(raise = false)
+        }
+
         if (Regex("\\b(reproduce|reproducir|pon|poner|escuchar)\\b").containsMatchIn(text) &&
             Regex("\\b(musica|canccion|cancion|canciones|playlist|spotify|album|tema)\\b").containsMatchIn(text)
         ) {

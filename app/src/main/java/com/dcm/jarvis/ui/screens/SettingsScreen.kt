@@ -45,6 +45,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.dcm.jarvis.domain.ai.AiProviderId
+import com.dcm.jarvis.system.wake.WakeEngineState
 import com.dcm.jarvis.ui.JarvisViewModel
 import com.dcm.jarvis.ui.components.GlassPanel
 import com.dcm.jarvis.ui.components.InfoRow
@@ -63,6 +64,7 @@ fun SettingsScreen(
     onOpenPermissions: () -> Unit
 ) {
     val settings by viewModel.settings.collectAsState()
+    val assistant by viewModel.state.collectAsState()
     var baseUrl by remember(settings.baseUrl) { mutableStateOf(settings.baseUrl) }
     var model by remember(settings.model) { mutableStateOf(settings.model) }
     var visionModel by remember(settings.visionModel) { mutableStateOf(settings.visionModel) }
@@ -72,6 +74,9 @@ fun SettingsScreen(
     var showDeleteDialog by remember { mutableStateOf(false) }
     var contextWindow by remember(settings.contextWindow) { mutableFloatStateOf(settings.contextWindow.toFloat()) }
     var savedNotice by remember { mutableStateOf<String?>(null) }
+    var wakeKey by remember { mutableStateOf("") }
+    var wakeSensitivity by remember(settings.wakeSensitivity) { mutableFloatStateOf(settings.wakeSensitivity) }
+    var wakeNotice by remember { mutableStateOf<String?>(null) }
 
     Box(
         Modifier
@@ -232,21 +237,174 @@ fun SettingsScreen(
                                 ) { viewModel.setLocale(tag) }
                             }
                         }
+                        Spacer(Modifier.height(Spacing.sm))
+                        SettingRow(
+                            title = "Escucha continua en la app",
+                            description = "Mantiene el micrófono abierto mientras usas la app. La escucha con el teléfono bloqueado la controla «Activación por voz».",
+                            checked = settings.continuousListening,
+                            onCheckedChange = { viewModel.setContinuousListening(it) }
+                        )
                     }
                 }
 
                 Spacer(Modifier.height(Spacing.lg))
-                SectionLabel("Servicio en segundo plano")
+                SectionLabel("Activación por voz")
                 GlassPanel(Modifier.fillMaxWidth()) {
                     Column {
+                        WakeStatusBanner(
+                            state = assistant.wakeState,
+                            detail = assistant.wakeDetail,
+                            enabled = settings.wakeWordEnabled,
+                            micLevel = assistant.micLevel,
+                            micTesting = assistant.micTestActive
+                        )
+                        Spacer(Modifier.height(Spacing.sm))
                         SettingRow(
-                            title = "Escucha continua",
-                            description = "Servicio en primer plano con notificación persistente. Android exige el permiso de micrófono.",
-                            checked = settings.continuousListening,
-                            onCheckedChange = { viewModel.setContinuousService(it) }
+                            title = "Escuchar «Jarvis» siempre",
+                            description = "Servicio en primer plano con notificación persistente. El audio se procesa en el teléfono y no se envía a Gemini.",
+                            checked = settings.wakeWordEnabled,
+                            onCheckedChange = { viewModel.setWakeEnabled(it) }
+                        )
+                        SettingRow(
+                            title = "Atenuar la música al llamarme",
+                            description = "Pide foco de audio con atenuación: Spotify u otra app bajan el volumen y conservan su sesión.",
+                            checked = settings.duckMediaWhileListening,
+                            onCheckedChange = { viewModel.setDuckMedia(it) }
+                        )
+                        SettingRow(
+                            title = "Responder con el teléfono bloqueado",
+                            description = "Usa la respuesta hablada y el reconocimiento con la pantalla bloqueada, sin saltarse el bloqueo seguro.",
+                            checked = settings.wakeAnswerWhileLocked,
+                            onCheckedChange = { viewModel.setWakeAnswerLocked(it) }
+                        )
+
+                        Spacer(Modifier.height(Spacing.md))
+                        Text(
+                            "Sensibilidad · ${(wakeSensitivity * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = JarvisPalette.TextPrimary
+                        )
+                        Slider(
+                            value = wakeSensitivity,
+                            onValueChange = { wakeSensitivity = it },
+                            onValueChangeFinished = { viewModel.setWakeSensitivity(wakeSensitivity) },
+                            valueRange = 0.1f..0.95f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = JarvisPalette.Accent,
+                                activeTrackColor = JarvisPalette.Accent.copy(alpha = 0.8f),
+                                inactiveTrackColor = JarvisPalette.Border
+                            )
                         )
                         Text(
-                            "Si lo desactivas, JARVIS solo escucha cuando pulsas el botón de micrófono en la app.",
+                            "Más sensibilidad detecta «Jarvis» desde más lejos y también acepta más falsos positivos.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = JarvisPalette.TextTertiary
+                        )
+
+                        Spacer(Modifier.height(Spacing.md))
+                        Text(
+                            "Respuesta de activación",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = JarvisPalette.TextPrimary
+                        )
+                        Spacer(Modifier.height(Spacing.xs))
+                        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                            listOf("A sus órdenes", "Le escucho", "Dígame").forEach { phrase ->
+                                ProviderChip(
+                                    label = phrase,
+                                    selected = settings.wakeResponse == phrase,
+                                    modifier = Modifier.weight(1f)
+                                ) { viewModel.setWakeResponse(phrase) }
+                            }
+                        }
+                        Spacer(Modifier.height(Spacing.sm))
+                        SecondaryButton("Probar la respuesta hablada", Modifier.fillMaxWidth()) {
+                            viewModel.testWakeResponse()
+                        }
+
+                        Spacer(Modifier.height(Spacing.md))
+                        Text(
+                            "Prueba de micrófono",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = JarvisPalette.TextPrimary
+                        )
+                        Spacer(Modifier.height(Spacing.xs))
+                        SecondaryButton(
+                            if (assistant.micTestActive) "Midiendo 5 segundos…" else "Medir el micrófono 5 segundos",
+                            Modifier.fillMaxWidth()
+                        ) { viewModel.testMicrophone() }
+                        assistant.micTestResult?.let { verdict ->
+                            Spacer(Modifier.height(Spacing.xs))
+                            Text(
+                                verdict,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = JarvisPalette.TextSecondary
+                            )
+                        }
+
+                        Spacer(Modifier.height(Spacing.md))
+                        Text(
+                            "Motor de palabra clave",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = JarvisPalette.TextPrimary
+                        )
+                        Spacer(Modifier.height(Spacing.xs))
+                        Text(
+                            "Porcupine (Picovoice) detecta «Jarvis» en el propio dispositivo. Necesita una clave gratuita que se guarda cifrada aquí; sin ella la app lo indica y no finge estar escuchando.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = JarvisPalette.TextTertiary
+                        )
+                        Spacer(Modifier.height(Spacing.xs))
+                        OutlinedTextField(
+                            value = wakeKey,
+                            onValueChange = { wakeKey = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Clave de Picovoice", color = JarvisPalette.TextTertiary) },
+                            placeholder = {
+                                if (settings.wakeKeySet) {
+                                    Text("Ya hay una clave guardada", color = JarvisPalette.TextTertiary)
+                                }
+                            },
+                            shape = RoundedCornerShape(Radii.card),
+                            colors = fieldColors()
+                        )
+                        Spacer(Modifier.height(Spacing.xs))
+                        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                            SecondaryButton("Guardar clave", Modifier.weight(1f)) {
+                                if (wakeKey.isBlank()) {
+                                    wakeNotice = "Escribe la clave antes de guardarla."
+                                } else {
+                                    viewModel.saveWakeKey(wakeKey) { }
+                                    wakeKey = ""
+                                    wakeNotice = "Clave guardada cifrada en este dispositivo."
+                                }
+                            }
+                            SecondaryButton("Borrar", Modifier.weight(1f)) {
+                                viewModel.clearWakeKey()
+                                wakeNotice = "Clave eliminada."
+                            }
+                        }
+                        Spacer(Modifier.height(Spacing.xs))
+                        NavigationRow("Obtener una clave gratuita en Picovoice") {
+                            viewModel.openWakeKeyConsole()
+                        }
+                        wakeNotice?.let { notice ->
+                            Spacer(Modifier.height(Spacing.xs))
+                            Text(
+                                notice,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = JarvisPalette.TextSecondary
+                            )
+                        }
+
+                        Spacer(Modifier.height(Spacing.md))
+                        NavigationRow("Ajustes de batería de Android") {
+                            viewModel.openBatterySettings()
+                        }
+                        Spacer(Modifier.height(Spacing.xs))
+                        Text(
+                            "Ninguna app puede prometer escucha infinita: si el sistema cierra el servicio por batería, el estado del motor dejará de decir «escuchando».",
                             style = MaterialTheme.typography.labelSmall,
                             color = JarvisPalette.TextTertiary
                         )
@@ -317,6 +475,99 @@ fun SettingsScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun WakeStatusBanner(
+    state: WakeEngineState,
+    detail: String,
+    enabled: Boolean,
+    micLevel: Float,
+    micTesting: Boolean
+) {
+    val statusLabel: String
+    val statusColor: Color
+    when {
+        micTesting -> {
+            statusLabel = "PRUEBA DE MICRÓFONO"
+            statusColor = JarvisPalette.Accent
+        }
+        !enabled -> {
+            statusLabel = "ESCUCHA DESACTIVADA"
+            statusColor = JarvisPalette.TextTertiary
+        }
+        state == WakeEngineState.LISTENING -> {
+            statusLabel = "ESCUCHANDO «JARVIS»"
+            statusColor = JarvisPalette.Success
+        }
+        state == WakeEngineState.STARTING -> {
+            statusLabel = "INICIANDO MOTOR"
+            statusColor = JarvisPalette.Accent
+        }
+        state == WakeEngineState.KEY_MISSING -> {
+            statusLabel = "FALTA LA CLAVE DEL MOTOR"
+            statusColor = JarvisPalette.Warning
+        }
+        state == WakeEngineState.ACTIVATION_ERROR -> {
+            statusLabel = "LICENCIA SIN VALIDAR"
+            statusColor = JarvisPalette.Warning
+        }
+        state == WakeEngineState.MIC_ERROR -> {
+            statusLabel = "MICRÓFONO NO DISPONIBLE"
+            statusColor = JarvisPalette.Danger
+        }
+        else -> {
+            statusLabel = "MOTOR EN PAUSA"
+            statusColor = JarvisPalette.TextTertiary
+        }
+    }
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(statusColor)
+            )
+            Spacer(Modifier.size(Spacing.sm))
+            Text(
+                statusLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = statusColor
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                "PORCUPINE · LOCAL",
+                style = MaterialTheme.typography.labelSmall,
+                color = JarvisPalette.TextTertiary
+            )
+        }
+        Spacer(Modifier.height(Spacing.xs))
+        Text(
+            detail,
+            style = MaterialTheme.typography.bodyMedium,
+            color = JarvisPalette.TextSecondary
+        )
+        if (micTesting) {
+            Spacer(Modifier.height(Spacing.sm))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(Radii.panel))
+                    .background(Color(0xFF101B2E))
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(micLevel.coerceIn(0.02f, 1f))
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(Radii.panel))
+                        .background(JarvisPalette.Accent)
+                )
+            }
+        }
     }
 }
 

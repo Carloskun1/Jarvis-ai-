@@ -50,6 +50,21 @@ class CommandExecutor(
             else CommandExecution("No encontré una app de música para reproducir.", false)
         }
 
+        JarvisCommand.PauseMusic -> {
+            if (mediaLauncher.pauseMusic()) CommandExecution("Música en pausa.", true)
+            else CommandExecution("No pude controlar el reproductor de música.", false)
+        }
+
+        is JarvisCommand.AdjustVolume -> {
+            val level = mediaLauncher.adjustVolume(command.raise)
+            if (level == null) {
+                CommandExecution("No pude cambiar el volumen multimedia.", false)
+            } else {
+                val direction = if (command.raise) "Subí" else "Bajé"
+                CommandExecution("$direction el volumen multimedia al $level%.", true)
+            }
+        }
+
         JarvisCommand.TellTime -> {
             val now = LocalDateTime.now()
             val hora = now.format(DateTimeFormatter.ofPattern("HH:mm", spanish))

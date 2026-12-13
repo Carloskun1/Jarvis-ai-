@@ -2,7 +2,9 @@ package com.dcm.jarvis.system.device
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.provider.MediaStore
+import android.view.KeyEvent
 
 /** Reproducción de música delegada a las apps y servicios del sistema. */
 class MediaLauncher(private val context: Context) {
@@ -49,4 +51,25 @@ class MediaLauncher(private val context: Context) {
         val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching { context.startActivity(intent) }.isSuccess
     }
+
+    /** Sube o baja el volumen multimedia y devuelve el nivel resultante (0-100). */
+    fun adjustVolume(raise: Boolean): Int? = runCatching {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        audio.adjustStreamVolume(
+            AudioManager.STREAM_MUSIC,
+            if (raise) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,
+            AudioManager.FLAG_SHOW_UI
+        )
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0) null
+        else (audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100) / max
+    }.getOrNull()
+
+    /** Pausa el reproductor activo con una tecla multimedia; no cierra su sesión. */
+    fun pauseMusic(): Boolean = runCatching {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+        true
+    }.getOrDefault(false)
 }

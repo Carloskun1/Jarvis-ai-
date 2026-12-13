@@ -67,4 +67,21 @@ class CommandParserTest {
     fun `normalization removes accents and punctuation`() {
         assertEquals("que hora es", CommandParser.normalize("¿Qué hora es?"))
     }
+
+    @Test
+    fun `wake word plus volume control maps to a volume command`() {
+        assertEquals(JarvisCommand.AdjustVolume(raise = true), CommandParser.parse("Jarvis, sube el volumen"))
+        assertEquals(JarvisCommand.AdjustVolume(raise = false), CommandParser.parse("Jarvis, baja el volumen"))
+    }
+
+    @Test
+    fun `pausing the music after the wake word is a media control`() {
+        assertEquals(JarvisCommand.PauseMusic, CommandParser.parse("Jarvis, pausa la música"))
+    }
+
+    @Test
+    fun `lowering the music is a volume command, not silence`() {
+        assertEquals(JarvisCommand.AdjustVolume(raise = false), CommandParser.parse("baja la música"))
+        assertEquals(JarvisCommand.StopSpeaking, CommandParser.parse("Jarvis, silencio"))
+    }
 }

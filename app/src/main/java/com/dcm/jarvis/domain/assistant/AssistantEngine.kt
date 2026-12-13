@@ -25,6 +25,11 @@ import com.dcm.jarvis.system.device.LocationProvider
 import com.dcm.jarvis.system.device.PlaceFix
 import com.dcm.jarvis.system.speech.SpeechRecognizerManager
 import com.dcm.jarvis.system.speech.TtsManager
+import com.dcm.jarvis.system.audio.AudioFocusController
+import com.dcm.jarvis.system.audio.MicLevelMeter
+import com.dcm.jarvis.system.service.ForegroundServiceController
+import com.dcm.jarvis.system.wake.WakeEngineState
+import com.dcm.jarvis.system.wake.WakeWordEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -78,7 +83,14 @@ data class AssistantUiState(
     val ttsReady: Boolean = false,
     val listeningMode: ListeningMode = ListeningMode.OFF,
     val lastUserText: String = "",
-    val lastAssistantText: String = ""
+    val lastAssistantText: String = "",
+    val wakeRequested: Boolean = false,
+    val wakeState: WakeEngineState = WakeEngineState.STOPPED,
+    val wakeDetail: String = "Escucha por palabra clave desactivada",
+    val wakeSensitivity: Float = 0.6f,
+    val micTestActive: Boolean = false,
+    val micLevel: Float = 0f,
+    val micTestResult: String? = null
 )
 
 /**
@@ -96,6 +108,9 @@ class AssistantEngine(
     private val tts: TtsManager,
     private val executor: CommandExecutor,
     private val locationProvider: LocationProvider,
+    private val wake: WakeWordEngine,
+    private val audioFocus: AudioFocusController,
+    private val micMeter: MicLevelMeter,
     private val scope: CoroutineScope
 ) {
 
@@ -118,6 +133,13 @@ class AssistantEngine(
     private var generationJob: Job? = null
     private var restartJob: Job? = null
 
+    /** Escucha por palabra clave pedida por el usuario (ajustes o servicio). */
+    @Volatile
+    private var wakeRequested = false
+    private var wakeAckPending = false
+    private var wakeCapture = false
+    private var autoStartChecked = false
+
     val speechManager: SpeechRecognizerManager get() = speech
     val ttsManager: TtsManager get() = tts
     val settingsStore: SettingsRepository get() = settingsRepository
@@ -134,14 +156,19 @@ class AssistantEngine(
         tts.onSpeakingChanged = { speaking ->
             if (speaking) {
                 update { it.copy(phase = AssistantPhase.SPEAKING) }
+            } else if (wakeAckPending) {
+                wakeAckPending = false
+                beginWakeCapture()
             } else if (waitingForTts) {
                 waitingForTts = false
                 onSpeechFinished()
             }
         }
         tts.onError = { message ->
+            wakeAckPending = false
             waitingForTts = false
             update { it.copy(phase = AssistantPhase.IDLE, statusDetail = message) }
+            resumeListeningAfterReply()
         }
         tts.initialize()
 
@@ -149,7 +176,36 @@ class AssistantEngine(
             settingsRepository.settings.collect { incoming ->
                 settings = incoming
                 applyTtsSettings()
-                update { it.copy(online = NetworkUtils.isOnline(context), listeningMode = it.listeningMode) }
+                update {
+                    it.copy(
+                        online = NetworkUtils.isOnline(context),
+                        wakeSensitivity = incoming.wakeSensitivity
+                    )
+                }
+                if (!autoStartChecked) {
+                    autoStartChecked = true
+                    if (incoming.wakeWordEnabled && !wakeRequested && hasMicPermission()) {
+                        startWakeListening()
+                        ForegroundServiceController.start(context)
+                    }
+                }
+                if (wakeRequested &&
+                    _state.value.wakeState == WakeEngineState.LISTENING &&
+                    kotlin.math.abs(_state.value.wakeSensitivity - incoming.wakeSensitivity) > 0.001f
+                ) {
+                    wake.start(incoming.wakeSensitivity)
+                }
+            }
+        }
+        scope.launch {
+            wake.state.collect { snapshot ->
+                update {
+                    it.copy(
+                        wakeState = snapshot.state,
+                        wakeDetail = snapshot.detail,
+                        wakeSensitivity = snapshot.sensitivity
+                    )
+                }
             }
         }
         scope.launch {
@@ -227,12 +283,251 @@ class AssistantEngine(
             update { it.copy(phase = AssistantPhase.IDLE, statusDetail = "Micrófono en pausa", amplitude = 0f) }
         }
         update { it.copy(listeningMode = ListeningMode.OFF) }
+        if (wakeCapture) {
+            endWakeInteraction()
+            scheduleWakeRestart(delayMillis = 400)
+        }
     }
 
     fun stopSpeaking() {
         waitingForTts = false
         tts.stop()
         update { it.copy(phase = AssistantPhase.IDLE, statusDetail = "En silencio") }
+    }
+
+    // ------------------------------------------------------ activación por voz
+
+    val wakeEngine: WakeWordEngine get() = wake
+
+    /** Guarda (o borra, si viene vacía) la clave del motor de palabra clave. */
+    fun saveWakeAccessKey(raw: String) {
+        val clean = raw.trim()
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                if (clean.isEmpty()) keyStore.delete(WakeWordEngine.KEY_NAME)
+                else keyStore.save(WakeWordEngine.KEY_NAME, clean)
+            }
+            settingsRepository.setWakeKeySet(clean.isNotEmpty())
+            if (clean.isEmpty()) {
+                if (wakeRequested) stopWakeListening()
+                _events.tryEmit(UiEvent.Message("Clave del motor eliminada: «Jarvis» por voz queda desactivado."))
+            } else {
+                wake.start(settings.wakeSensitivity)
+                _events.tryEmit(UiEvent.Message("Clave guardada. Comprueba el estado del motor."))
+            }
+        }
+    }
+
+    /**
+     * Activa la escucha por palabra clave. El motor procesa el audio en el
+     * dispositivo; si falta la clave o el permiso, el estado real lo indica.
+     */
+    fun startWakeListening(): Boolean {
+        if (!hasMicPermission()) {
+            _events.tryEmit(UiEvent.Message("Concede el permiso de micrófono para escuchar «Jarvis»."))
+            update { it.copy(wakeDetail = "Falta el permiso de micrófono") }
+            return false
+        }
+        wakeRequested = true
+        restartJob?.cancel()
+        if (speechActive) {
+            speechActive = false
+            speech.cancel()
+        }
+        tts.stop()
+        waitingForTts = false
+        wakeAckPending = false
+        update {
+            it.copy(
+                wakeRequested = true,
+                phase = AssistantPhase.IDLE,
+                statusDetail = "Escuchando «Jarvis»",
+                amplitude = 0f,
+                listeningMode = ListeningMode.OFF
+            )
+        }
+        wake.start(settings.wakeSensitivity)
+        return true
+    }
+
+    fun stopWakeListening() {
+        wakeRequested = false
+        wakeCapture = false
+        wakeAckPending = false
+        restartJob?.cancel()
+        wake.stop()
+        audioFocus.release()
+        update {
+            it.copy(
+                wakeRequested = false,
+                phase = AssistantPhase.IDLE,
+                statusDetail = "Escucha por palabra clave en pausa",
+                amplitude = 0f
+            )
+        }
+    }
+
+    /**
+     * Llega desde el motor cuando detecta «Jarvis». Nunca se invoca si el
+     * usuario no ha activado la escucha.
+     */
+    fun onWakeWordDetected() {
+        if (!wakeRequested) return
+        scope.launch { runCatching { handleWakeWord() } }
+    }
+
+    fun testMicrophone() {
+        if (_state.value.micTestActive) return
+        if (!hasMicPermission()) {
+            _events.tryEmit(UiEvent.Message("Concede el permiso de micrófono para probarlo."))
+            return
+        }
+        restartJob?.cancel()
+        wake.stop()
+        audioFocus.release()
+        if (speechActive) {
+            speechActive = false
+            speech.cancel()
+        }
+        tts.stop()
+        waitingForTts = false
+        wakeAckPending = false
+        update {
+            it.copy(
+                micTestActive = true,
+                micLevel = 0f,
+                micTestResult = null,
+                phase = AssistantPhase.IDLE,
+                statusDetail = "Probando micrófono…"
+            )
+        }
+        scope.launch {
+            val outcome = micMeter.measure(5_000) { level -> update { it.copy(micLevel = level) } }
+            val verdict = outcome.fold(
+                onSuccess = { result ->
+                    when {
+                        result.peak >= 0.95f -> "Micrófono saturado: aleja el teléfono o baja el volumen."
+                        result.peak < 0.06f -> "No llegó sonido: comprueba que el micrófono no esté tapado."
+                        else -> "Micrófono correcto · nivel máximo ${(result.peak * 100).toInt()}%."
+                    }
+                },
+                onFailure = { failure ->
+                    when (failure.message) {
+                        "mic_denied" -> "Sin permiso de micrófono."
+                        "mic_busy" -> "El micrófono está ocupado por otra app."
+                        else -> "No pude abrir el micrófono: ${failure.message ?: "error desconocido"}."
+                    }
+                }
+            )
+            update {
+                it.copy(
+                    micTestActive = false,
+                    micLevel = 0f,
+                    micTestResult = verdict,
+                    statusDetail = verdict
+                )
+            }
+            _events.tryEmit(UiEvent.Message(verdict))
+            if (wakeRequested && _state.value.pending == null) wake.start(settings.wakeSensitivity)
+        }
+    }
+
+    private suspend fun handleWakeWord() {
+        if (_state.value.pending != null) {
+            _events.tryEmit(UiEvent.Message("Tengo una acción pendiente de confirmar."))
+            scheduleWakeRestart()
+            return
+        }
+        if (wakeCapture) return
+        if (!settings.wakeAnswerWhileLocked && isDeviceLocked()) {
+            // El usuario desactivó las respuestas con el teléfono bloqueado.
+            _events.tryEmit(
+                UiEvent.Message("Teléfono bloqueado: activa «Responder con el teléfono bloqueado» en Ajustes.")
+            )
+            scheduleWakeRestart()
+            return
+        }
+        wakeAckPending = false
+        waitingForTts = false
+        tts.stop()
+        // El micrófono pasa del motor de palabra clave al reconocedor de voz.
+        wake.stop()
+        audioFocus.holdForWake(settings.duckMediaWhileListening)
+        wakeCapture = true
+        update {
+            it.copy(
+                phase = AssistantPhase.LISTENING,
+                statusDetail = "Te escucho",
+                transcript = "",
+                amplitude = 0f,
+                error = null
+            )
+        }
+        val ack = settings.wakeResponse.trim()
+        val canSpeakAck = ack.isNotEmpty() && settings.speakReplies && tts.isReady
+        if (!canSpeakAck) {
+            beginWakeCapture()
+            return
+        }
+        wakeAckPending = true
+        val started = tts.speak(ack, settings.ttsRate, settings.ttsPitch, settings.ttsVoice)
+        if (!started) {
+            wakeAckPending = false
+            beginWakeCapture()
+        }
+    }
+
+    private fun beginWakeCapture() {
+        if (!wakeCapture) return
+        if (!hasMicPermission()) {
+            _events.tryEmit(UiEvent.Message("Falta el permiso de micrófono para escuchar la orden."))
+            endWakeInteraction()
+            return
+        }
+        restartJob?.cancel()
+        restartJob = scope.launch {
+            delay(220)
+            if (!wakeCapture) return@launch
+            speechActive = true
+            update {
+                it.copy(
+                    phase = AssistantPhase.LISTENING,
+                    statusDetail = "Escuchando tu orden…",
+                    listeningMode = ListeningMode.ONCE,
+                    amplitude = 0f
+                )
+            }
+            speech.start(settings.recognizerLocale, speechListener)
+        }
+    }
+
+    private fun endWakeInteraction() {
+        wakeCapture = false
+        wakeAckPending = false
+        audioFocus.release()
+    }
+
+    private fun isDeviceLocked(): Boolean {
+        val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+        return keyguard?.isKeyguardLocked == true
+    }
+
+    private fun scheduleWakeRestart(delayMillis: Long = 500) {
+        if (!wakeRequested) return
+        restartJob?.cancel()
+        restartJob = scope.launch {
+            delay(delayMillis)
+            if (wakeRequested && _state.value.pending == null && !speechActive) {
+                update {
+                    it.copy(
+                        phase = AssistantPhase.IDLE,
+                        statusDetail = "Escuchando «Jarvis»",
+                        listeningMode = ListeningMode.OFF
+                    )
+                }
+                wake.start(settings.wakeSensitivity)
+            }
+        }
     }
 
     fun confirmPending(accept: Boolean) {
@@ -515,7 +810,7 @@ class AssistantEngine(
         val clean = cleanForSpeech(text)
         if (!settings.speakReplies || !tts.isReady || clean.isBlank()) {
             update { it.copy(phase = AssistantPhase.IDLE, statusDetail = "Listo") }
-            resumeContinuousIfNeeded()
+            resumeListeningAfterReply()
             return
         }
         waitingForTts = true
@@ -525,12 +820,28 @@ class AssistantEngine(
         } else {
             waitingForTts = false
             update { it.copy(phase = AssistantPhase.IDLE, statusDetail = "Listo") }
-            resumeContinuousIfNeeded()
+            resumeListeningAfterReply()
         }
     }
 
     private fun onSpeechFinished() {
         update { it.copy(phase = AssistantPhase.IDLE, statusDetail = "Listo") }
+        resumeListeningAfterReply()
+    }
+
+    /**
+     * Tras responder: si el usuario tiene la activación por voz encendida,
+     * suelta el foco de audio (la música vuelve a su volumen) y regresa al
+     * motor de palabra clave.
+     */
+    private fun resumeListeningAfterReply() {
+        endWakeInteraction()
+        if (wakeRequested) {
+            if (_state.value.pending != null) return
+            update { it.copy(listeningMode = ListeningMode.OFF) }
+            scheduleWakeRestart()
+            return
+        }
         resumeContinuousIfNeeded()
     }
 
@@ -642,7 +953,9 @@ class AssistantEngine(
         }
 
         override fun onError(message: String, recoverable: Boolean) {
+            speechActive = false
             val continuous = _state.value.listeningMode == ListeningMode.CONTINUOUS
+            val wakeInteraction = wakeCapture
             update {
                 it.copy(
                     amplitude = 0f,
@@ -650,6 +963,13 @@ class AssistantEngine(
                     statusDetail = message,
                     error = if (!recoverable) message else null
                 )
+            }
+            if (wakeInteraction) {
+                endWakeInteraction()
+                update { it.copy(listeningMode = ListeningMode.OFF) }
+                if (!recoverable) _events.tryEmit(UiEvent.Message(message))
+                scheduleWakeRestart(delayMillis = if (recoverable) 900 else 1_500)
+                return
             }
             if (continuous && recoverable && settings.continuousListening) {
                 restartJob?.cancel()

@@ -30,6 +30,12 @@ data class JarvisSettings(
     val ttsVoice: String? = null,
     val recognizerLocale: String = "es-ES",
     val continuousListening: Boolean = false,
+    val wakeWordEnabled: Boolean = false,
+    val wakeSensitivity: Float = 0.6f,
+    val wakeResponse: String = "A sus órdenes",
+    val duckMediaWhileListening: Boolean = true,
+    val wakeAnswerWhileLocked: Boolean = true,
+    val wakeKeySet: Boolean = false,
     val saveHistory: Boolean = true,
     val hasOpenAiKey: Boolean = false,
     val hasGeminiKey: Boolean = false
@@ -65,6 +71,12 @@ class SettingsRepository(private val context: Context) {
             ttsVoice = prefs[Keys.TTS_VOICE],
             recognizerLocale = prefs[Keys.RECOGNIZER_LOCALE] ?: "es-ES",
             continuousListening = prefs[Keys.CONTINUOUS] ?: false,
+            wakeWordEnabled = prefs[Keys.WAKE_ENABLED] ?: false,
+            wakeSensitivity = prefs[Keys.WAKE_SENSITIVITY] ?: 0.6f,
+            wakeResponse = prefs[Keys.WAKE_RESPONSE] ?: "A sus órdenes",
+            duckMediaWhileListening = prefs[Keys.WAKE_DUCK] ?: true,
+            wakeAnswerWhileLocked = prefs[Keys.WAKE_LOCKED] ?: true,
+            wakeKeySet = prefs[Keys.WAKE_KEY_SET] ?: false,
             saveHistory = prefs[Keys.SAVE_HISTORY] ?: true,
             hasOpenAiKey = prefs[Keys.HAS_OPENAI_KEY] ?: false,
             hasGeminiKey = prefs[Keys.HAS_GEMINI_KEY] ?: false
@@ -103,6 +115,19 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setSaveHistory(value: Boolean) = edit { it[Keys.SAVE_HISTORY] = value }
 
+    suspend fun setWakeWordEnabled(value: Boolean) = edit { it[Keys.WAKE_ENABLED] = value }
+
+    suspend fun setWakeSensitivity(value: Float) =
+        edit { it[Keys.WAKE_SENSITIVITY] = value.coerceIn(0.1f, 0.95f) }
+
+    suspend fun setWakeResponse(value: String) = edit { it[Keys.WAKE_RESPONSE] = value.trim() }
+
+    suspend fun setDuckMediaWhileListening(value: Boolean) = edit { it[Keys.WAKE_DUCK] = value }
+
+    suspend fun setWakeAnswerWhileLocked(value: Boolean) = edit { it[Keys.WAKE_LOCKED] = value }
+
+    suspend fun setWakeKeySet(present: Boolean) = edit { it[Keys.WAKE_KEY_SET] = present }
+
     suspend fun setHasKey(provider: AiProviderId, present: Boolean) = edit {
         when (provider) {
             AiProviderId.GEMINI -> it[Keys.HAS_GEMINI_KEY] = present
@@ -129,6 +154,12 @@ class SettingsRepository(private val context: Context) {
         val TTS_VOICE = stringPreferencesKey("tts_voice")
         val RECOGNIZER_LOCALE = stringPreferencesKey("recognizer_locale")
         val CONTINUOUS = booleanPreferencesKey("continuous_listening")
+        val WAKE_ENABLED = booleanPreferencesKey("wake_enabled")
+        val WAKE_SENSITIVITY = floatPreferencesKey("wake_sensitivity")
+        val WAKE_RESPONSE = stringPreferencesKey("wake_response")
+        val WAKE_DUCK = booleanPreferencesKey("wake_duck_media")
+        val WAKE_LOCKED = booleanPreferencesKey("wake_answer_locked")
+        val WAKE_KEY_SET = booleanPreferencesKey("wake_key_set")
         val SAVE_HISTORY = booleanPreferencesKey("save_history")
         val HAS_OPENAI_KEY = booleanPreferencesKey("has_openai_key")
         val HAS_GEMINI_KEY = booleanPreferencesKey("has_gemini_key")

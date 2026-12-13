@@ -196,8 +196,10 @@ fun LocalImage(uriText: String, modifier: Modifier = Modifier) {
 /** Indicador de escritura del asistente. */
 @Composable
 fun TypingDots(modifier: Modifier = Modifier) {
+    val reducedMotion = com.dcm.jarvis.ui.theme.rememberReducedMotion()
     val time = androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-    androidx.compose.runtime.LaunchedEffect(Unit) {
+    androidx.compose.runtime.LaunchedEffect(reducedMotion) {
+        if (reducedMotion) return@LaunchedEffect
         val start = System.currentTimeMillis()
         while (true) {
             time.floatValue = (System.currentTimeMillis() - start) / 1000f
@@ -206,7 +208,7 @@ fun TypingDots(modifier: Modifier = Modifier) {
     }
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         repeat(3) { i ->
-            val alpha = 0.3f + 0.7f * ((kotlin.math.sin(time.floatValue * 2.4f - i * 0.7f) + 1f) / 2f)
+            val alpha = if (reducedMotion) 0.75f else 0.3f + 0.7f * ((kotlin.math.sin(time.floatValue * 2.4f - i * 0.7f) + 1f) / 2f)
             Spacer(
                 Modifier
                     .size(7.dp)

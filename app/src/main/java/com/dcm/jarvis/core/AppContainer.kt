@@ -13,8 +13,12 @@ import com.dcm.jarvis.system.device.ContactResolver
 import com.dcm.jarvis.system.device.LocationProvider
 import com.dcm.jarvis.system.device.MediaLauncher
 import com.dcm.jarvis.system.device.TorchController
+import com.dcm.jarvis.system.audio.AudioFocusController
+import com.dcm.jarvis.system.audio.MicLevelMeter
 import com.dcm.jarvis.system.speech.SpeechRecognizerManager
 import com.dcm.jarvis.system.speech.TtsManager
+import com.dcm.jarvis.system.wake.PorcupineWakeWordEngine
+import com.dcm.jarvis.system.wake.WakeWordEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,6 +47,16 @@ class AppContainer(context: Context) {
 
     val speech: SpeechRecognizerManager by lazy { SpeechRecognizerManager(appContext) }
     val tts: TtsManager by lazy { TtsManager(appContext) }
+    val audioFocus: AudioFocusController by lazy { AudioFocusController(appContext) }
+    val micMeter: MicLevelMeter by lazy { MicLevelMeter(appContext) }
+
+    val wakeEngine: WakeWordEngine by lazy {
+        PorcupineWakeWordEngine(
+            context = appContext,
+            keyStore = keyStore,
+            onWake = { engine.onWakeWordDetected() }
+        )
+    }
 
     val engine: AssistantEngine by lazy {
         AssistantEngine(
@@ -55,6 +69,9 @@ class AppContainer(context: Context) {
             tts = tts,
             executor = commandExecutor,
             locationProvider = locationProvider,
+            wake = wakeEngine,
+            audioFocus = audioFocus,
+            micMeter = micMeter,
             scope = scope
         ).also { it.start() }
     }

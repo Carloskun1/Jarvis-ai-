@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,6 +32,8 @@ import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Send
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -65,11 +69,13 @@ import com.dcm.jarvis.ui.components.GlassPanel
 import com.dcm.jarvis.ui.components.HoloCore
 import com.dcm.jarvis.ui.components.StarField
 import com.dcm.jarvis.ui.components.StatusPill
+import com.dcm.jarvis.ui.components.TypingDots
 import com.dcm.jarvis.ui.components.phaseColor
 import com.dcm.jarvis.ui.components.phaseLabel
 import com.dcm.jarvis.ui.theme.JarvisPalette
 import com.dcm.jarvis.ui.theme.Radii
 import com.dcm.jarvis.ui.theme.Spacing
+import com.dcm.jarvis.ui.theme.rememberReducedMotion
 import kotlinx.coroutines.delay
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -89,7 +95,9 @@ val railActions = listOf(
 @Composable
 fun HomeScreen(vm: JarvisViewModel, onNavigate: (String) -> Unit) {
     val state by vm.state.collectAsState()
+    val reducedMotion = rememberReducedMotion()
     val time by produceState(0f) {
+        if (reducedMotion) return@produceState
         var start = 0L
         while (true) {
             kotlinx.coroutines.delay(50)
@@ -105,9 +113,9 @@ fun HomeScreen(vm: JarvisViewModel, onNavigate: (String) -> Unit) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val wide = maxWidth >= 720.dp
             if (wide) {
-                WideHome(vm, state, clock, onNavigate, maxHeight)
+                WideHome(vm, state, clock, onNavigate)
             } else {
-                CompactHome(vm, state, clock, onNavigate, maxWidth, maxHeight)
+                CompactHome(vm, state, clock, onNavigate, maxHeight)
             }
         }
     }
@@ -119,7 +127,6 @@ private fun CompactHome(
     state: AssistantUiState,
     clock: LocalDateTime,
     onNavigate: (String) -> Unit,
-    maxWidth: Dp,
     maxHeight: Dp
 ) {
     Column(
@@ -135,8 +142,10 @@ private fun CompactHome(
             StatusPill(state.phase)
         }
 
-        Spacer(Modifier.height(Spacing.lg))
-        ClockBlock(clock, horizontal = true)
+        Spacer(Modifier.height(Spacing.md))
+        HomeHero(compact = true, showBody = maxHeight >= 720.dp)
+        Spacer(Modifier.height(Spacing.md))
+        ClockBlock(clock)
 
         Box(
             modifier = Modifier
@@ -144,18 +153,24 @@ private fun CompactHome(
                 .fillMaxWidth(),
             contentAlignment = Alignment.Center
         ) {
-            val coreSize = minOf(maxWidth * 0.82f, maxHeight * 0.42f, 340.dp)
-            HoloCore(
-                phase = state.phase,
-                amplitude = state.amplitude,
-                modifier = Modifier.size(coreSize),
-                onTap = { if (state.phase == AssistantPhase.LISTENING) vm.stopListening() else vm.listen() }
-            )
+            BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                val coreSize = (minOf(maxWidth, maxHeight) * 0.94f).coerceIn(120.dp, 340.dp)
+                HoloCore(
+                    phase = state.phase,
+                    amplitude = state.amplitude,
+                    modifier = Modifier.size(coreSize),
+                    onTap = { if (state.phase == AssistantPhase.LISTENING) vm.stopListening() else vm.listen() }
+                )
+            }
         }
 
         CoreCaption(state)
         Spacer(Modifier.height(Spacing.sm))
-        TranscriptPreview(state, onOpenChat = { onNavigate("chat") })
+        PrimaryAction(vm, state, Modifier.align(Alignment.CenterHorizontally))
+        if (hasTranscriptContent(state)) {
+            Spacer(Modifier.height(Spacing.sm))
+            TranscriptPreview(state, onOpenChat = { onNavigate("chat") })
+        }
         Spacer(Modifier.height(Spacing.sm))
         CommandBar(vm, state)
     }
@@ -166,8 +181,7 @@ private fun WideHome(
     vm: JarvisViewModel,
     state: AssistantUiState,
     clock: LocalDateTime,
-    onNavigate: (String) -> Unit,
-    maxHeight: Dp
+    onNavigate: (String) -> Unit
 ) {
     Row(
         Modifier
@@ -184,17 +198,23 @@ private fun WideHome(
                 StatusPill(state.phase)
             }
             Spacer(Modifier.height(Spacing.lg))
-            ClockBlock(clock, horizontal = false)
+            HomeHero(compact = false)
+            Spacer(Modifier.height(Spacing.md))
+            ClockBlock(clock)
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                val coreSize = minOf(maxHeight * 0.5f, 380.dp)
-                HoloCore(
-                    phase = state.phase,
-                    amplitude = state.amplitude,
-                    modifier = Modifier.size(coreSize),
-                    onTap = { if (state.phase == AssistantPhase.LISTENING) vm.stopListening() else vm.listen() }
-                )
+                BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    val coreSize = (minOf(maxWidth, maxHeight) * 0.92f).coerceIn(180.dp, 380.dp)
+                    HoloCore(
+                        phase = state.phase,
+                        amplitude = state.amplitude,
+                        modifier = Modifier.size(coreSize),
+                        onTap = { if (state.phase == AssistantPhase.LISTENING) vm.stopListening() else vm.listen() }
+                    )
+                }
             }
             CoreCaption(state)
+            Spacer(Modifier.height(Spacing.md))
+            PrimaryAction(vm, state, Modifier.align(Alignment.CenterHorizontally))
         }
 
         Column(Modifier.width(380.dp).fillMaxHeight()) {
@@ -212,14 +232,98 @@ private fun WideHome(
 }
 
 @Composable
-private fun ClockBlock(clock: LocalDateTime, horizontal: Boolean) {
+private fun HomeHero(compact: Boolean, showBody: Boolean = true) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            text = "DCM JARVIS · SISTEMA ACTIVO",
+            style = MaterialTheme.typography.labelMedium,
+            color = JarvisPalette.Accent,
+            letterSpacing = 2.4.sp,
+            maxLines = 1
+        )
+        Spacer(Modifier.height(Spacing.xs))
+        Text(
+            text = "Tu asistente holográfico, listo para escuchar",
+            style = if (compact) {
+                MaterialTheme.typography.headlineMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 20.sp,
+                    lineHeight = 26.sp
+                )
+            } else {
+                MaterialTheme.typography.headlineLarge
+            },
+            color = JarvisPalette.TextPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (showBody) {
+            Spacer(Modifier.height(Spacing.xs))
+            Text(
+                text = if (compact) {
+                    "Habla, escribe o toca el núcleo. Hablar, Ver, Lugar y Voz a un toque."
+                } else {
+                    "Núcleo circular animado al centro, estado de conexión verificado y acceso " +
+                        "inmediato a Hablar, Ver, Lugar y Voz desde el panel lateral."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = JarvisPalette.TextSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun PrimaryAction(vm: JarvisViewModel, state: AssistantUiState, modifier: Modifier = Modifier) {
+    val listening = state.phase == AssistantPhase.LISTENING
+    val thinking = state.phase == AssistantPhase.THINKING
+    val label = when {
+        listening -> "Detener escucha"
+        thinking -> "Procesando…"
+        state.phase == AssistantPhase.ERROR -> "Hablar de nuevo"
+        else -> "Iniciar conversación"
+    }
+    Button(
+        onClick = { if (listening) vm.stopListening() else vm.listen() },
+        enabled = !thinking,
+        shape = RoundedCornerShape(percent = 50),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = JarvisPalette.Accent,
+            contentColor = JarvisPalette.BackgroundDeep,
+            disabledContainerColor = JarvisPalette.SurfaceRaised,
+            disabledContentColor = JarvisPalette.Accent
+        ),
+        contentPadding = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.sm),
+        modifier = modifier.heightIn(min = 48.dp)
+    ) {
+        Icon(
+            imageVector = if (listening) Icons.Rounded.Stop else Icons.Outlined.Mic,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(Spacing.xs))
+        Text(text = label, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+private fun hasTranscriptContent(state: AssistantUiState): Boolean =
+    state.messages.isNotEmpty() ||
+        state.transcript.isNotBlank() ||
+        state.phase == AssistantPhase.LISTENING ||
+        state.phase == AssistantPhase.THINKING ||
+        state.phase == AssistantPhase.ERROR
+
+@Composable
+private fun ClockBlock(clock: LocalDateTime) {
     val timeText = clock.format(DateTimeFormatter.ofPattern("HH:mm", Locale("es", "ES")))
     val dateText = clock.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM", Locale("es", "ES")))
         .replaceFirstChar { it.uppercase() }
     Column {
         Text(
             text = timeText,
-            style = if (horizontal) MaterialTheme.typography.displayLarge else MaterialTheme.typography.displayMedium,
+            style = MaterialTheme.typography.displayMedium,
             color = JarvisPalette.TextPrimary,
             fontWeight = FontWeight.Light
         )
@@ -257,10 +361,12 @@ private fun CoreCaption(state: AssistantUiState) {
 @Composable
 private fun TranscriptPreview(state: AssistantUiState, onOpenChat: () -> Unit) {
     val listening = state.phase == AssistantPhase.LISTENING
+    val thinking = state.phase == AssistantPhase.THINKING
     val text = when {
         listening && state.transcript.isNotBlank() -> state.transcript
         listening -> "Te escucho…"
-        state.phase == AssistantPhase.THINKING -> "Procesando tu solicitud…"
+        thinking -> "Procesando tu solicitud…"
+        state.phase == AssistantPhase.ERROR && !state.error.isNullOrBlank() -> state.error
         else -> state.messages.lastOrNull { it.role == ChatRole.ASSISTANT }?.text
             ?: "Puedo abrir apps, llamar, ver por la cámara o conversar contigo."
     }
@@ -279,10 +385,17 @@ private fun TranscriptPreview(state: AssistantUiState, onOpenChat: () -> Unit) {
                 .background(phaseColor(state.phase), RoundedCornerShape(2.dp))
         )
         Spacer(Modifier.width(Spacing.sm))
+        if (thinking) {
+            TypingDots(Modifier.padding(end = Spacing.xs))
+        }
         Text(
             text = text,
             style = MaterialTheme.typography.bodyMedium,
-            color = if (listening && state.transcript.isNotBlank()) JarvisPalette.Cyan else JarvisPalette.TextSecondary,
+            color = when {
+                state.phase == AssistantPhase.ERROR -> JarvisPalette.Danger
+                listening && state.transcript.isNotBlank() -> JarvisPalette.Cyan
+                else -> JarvisPalette.TextSecondary
+            },
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
@@ -328,7 +441,10 @@ fun TranscriptList(state: AssistantUiState, modifier: Modifier = Modifier) {
             )
         }
         if (state.phase == AssistantPhase.THINKING) {
-            Text("Pensando…", style = MaterialTheme.typography.bodyMedium, color = JarvisPalette.Blue)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TypingDots(Modifier.padding(end = Spacing.xs))
+                Text("Pensando…", style = MaterialTheme.typography.bodyMedium, color = JarvisPalette.Blue)
+            }
         }
     }
 }
