@@ -1,7 +1,11 @@
 package com.dcm.jarvis.domain.local
 
+import android.speech.SpeechRecognizer
+import com.dcm.jarvis.system.speech.RecognizerErrors
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceResponseEngineTest {
@@ -48,5 +52,32 @@ class VoiceResponseEngineTest {
     fun `failed actions keep the detailed message`() {
         assertNull(VoiceResponseEngine.spokenFor(LocalCommand.OpenApp("whatsapp"), success = false))
         assertNull(VoiceResponseEngine.spokenFor(LocalCommand.TellTime, success = true))
+    }
+}
+
+class RecognizerErrorsTest {
+
+    @Test
+    fun `saturated speech service gets its own spanish message`() {
+        val message = RecognizerErrors.describe(RecognizerErrors.TOO_MANY_REQUESTS)
+        assertEquals("El servicio de voz estaba saturado; espero un momento y vuelvo a escuchar.", message)
+    }
+
+    @Test
+    fun `saturation waits before opening another session`() {
+        assertEquals(4_000L, RecognizerErrors.cooldownMillis(RecognizerErrors.TOO_MANY_REQUESTS))
+        assertEquals(2_000L, RecognizerErrors.cooldownMillis(SpeechRecognizer.ERROR_RECOGNIZER_BUSY))
+        assertEquals(0L, RecognizerErrors.cooldownMillis(SpeechRecognizer.ERROR_NO_MATCH))
+    }
+
+    @Test
+    fun `missing permission is not retried`() {
+        assertFalse(RecognizerErrors.isRecoverable(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS))
+        assertTrue(RecognizerErrors.isRecoverable(RecognizerErrors.TOO_MANY_REQUESTS))
+    }
+
+    @Test
+    fun `unknown codes keep the numeric detail`() {
+        assertEquals("Error de reconocimiento (99).", RecognizerErrors.describe(99))
     }
 }

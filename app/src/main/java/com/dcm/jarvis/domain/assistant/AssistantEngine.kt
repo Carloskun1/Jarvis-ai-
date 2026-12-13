@@ -266,6 +266,9 @@ class AssistantEngine(
         restartJob?.cancel()
         tts.stop()
         waitingForTts = false
+        // El motor de palabra clave suelta el micrófono: dos capturas a la vez
+        // hacen que el servicio de voz responda «demasiadas peticiones».
+        if (wakeRequested) runCatching { wake.stop() }
         speechActive = true
         update {
             it.copy(

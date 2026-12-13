@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -13,8 +14,11 @@ import java.util.Locale
 
 /**
  * Envoltura de SpeechRecognizer con ciclo de vida controlado y llamadas en el
- * hilo principal (requisito de la API). Gestiona detección de fin de voz,
- * niveles de audio para el núcleo y traducción de errores a español.
+ * hilo principal (requisito de la API). Cada sesión usa un reconocedor nuevo
+ * que se destruye al terminar: reutilizar uno ya cerrado es lo que hace que el
+ * servicio de voz conteste «demasiadas peticiones» (error 10). Entre sesiones
+ * deja un margen y, si el servicio se saturó, espera lo que indique
+ * [RecognizerErrors.cooldownMillis].
  */
 class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionEngine {
 
@@ -22,10 +26,12 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
 
     private val handler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
-    private var recognizerOnDevice = false
     private var listener: SpeechRecognitionEngine.Listener? = null
     private var localeTag: String = "es-ES"
     private var active = false
+    private var lastStartAt = 0L
+    private var cooldownUntil = 0L
+    private var pendingStart: Runnable? = null
 
     override val isAvailable: Boolean
         get() = SpeechRecognizer.isRecognitionAvailable(context)
@@ -42,16 +48,35 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
     override fun start(localeTag: String, preferOffline: Boolean, listener: SpeechRecognitionEngine.Listener) {
         this.listener = listener
         this.localeTag = localeTag
-        handler.post { startInternal(localeTag, preferOffline) }
+        handler.post { queueStart(localeTag, preferOffline) }
+    }
+
+    private fun queueStart(tag: String, preferOffline: Boolean) {
+        pendingStart?.let { handler.removeCallbacks(it) }
+        val now = SystemClock.elapsedRealtime()
+        val earliest = maxOf(lastStartAt + MIN_SESSION_GAP_MS, cooldownUntil)
+        val wait = earliest - now
+        if (wait <= 0L) {
+            startInternal(tag, preferOffline)
+            return
+        }
+        val runnable = Runnable { startInternal(tag, preferOffline) }
+        pendingStart = runnable
+        handler.postDelayed(runnable, wait)
     }
 
     private fun startInternal(tag: String, preferOffline: Boolean) {
+        pendingStart = null
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             listener?.onError("Este dispositivo no tiene un servicio de reconocimiento de voz instalado.", false)
             return
         }
+        if (active) {
+            active = false
+            runCatching { recognizer?.cancel() }
+        }
         val onDevice = preferOffline && isOnDeviceAvailable
-        val engine = ensureRecognizer(onDevice)
+        val engine = createRecognizer(onDevice)
         if (engine == null) {
             listener?.onError("No pude crear el reconocedor de voz de este teléfono.", false)
             return
@@ -71,19 +96,17 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
             if (onDevice) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         }
         active = true
+        lastStartAt = SystemClock.elapsedRealtime()
         runCatching { engine.startListening(intent) }
             .onFailure {
                 active = false
+                releaseRecognizer()
                 listener?.onError("No se pudo iniciar el micrófono: ${it.message ?: "error desconocido"}", true)
             }
     }
 
-    private fun ensureRecognizer(onDevice: Boolean): SpeechRecognizer? {
-        recognizer?.let { current ->
-            if (recognizerOnDevice == onDevice) return current
-            runCatching { current.destroy() }
-            recognizer = null
-        }
+    private fun createRecognizer(onDevice: Boolean): SpeechRecognizer? {
+        releaseRecognizer()
         val created = runCatching {
             if (onDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
@@ -93,30 +116,40 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
         }.getOrNull() ?: return null
         created.setRecognitionListener(recognitionListener)
         recognizer = created
-        recognizerOnDevice = onDevice
         return created
     }
 
-    fun stop() {
+    /** Cierra y libera la sesión actual; nunca se reutiliza para otra. */
+    private fun releaseRecognizer() {
+        val engine = recognizer ?: return
+        recognizer = null
+        runCatching { engine.setRecognitionListener(null) }
+        runCatching { engine.destroy() }
+    }
+
+    private fun closeSession(cancel: Boolean) {
         active = false
-        handler.post {
-            runCatching { recognizer?.stopListening() }
+        val engine = recognizer
+        if (engine != null) {
+            if (cancel) runCatching { engine.cancel() } else runCatching { engine.stopListening() }
+            handler.postDelayed({ if (!active) releaseRecognizer() }, RELEASE_DELAY_MS)
         }
+    }
+
+    fun stop() {
+        handler.post { closeSession(cancel = false) }
     }
 
     override fun cancel() {
-        active = false
-        handler.post {
-            runCatching { recognizer?.cancel() }
-        }
+        handler.post { closeSession(cancel = true) }
     }
 
     fun destroy() {
-        active = false
         handler.post {
-            runCatching { recognizer?.destroy() }
-            recognizer = null
-            recognizerOnDevice = false
+            pendingStart?.let { handler.removeCallbacks(it) }
+            pendingStart = null
+            active = false
+            releaseRecognizer()
         }
     }
 
@@ -143,21 +176,13 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
         override fun onError(error: Int) {
             val wasActive = active
             active = false
-            val (message, recoverable) = when (error) {
-                SpeechRecognizer.ERROR_AUDIO -> "Error de audio del micrófono." to true
-                SpeechRecognizer.ERROR_CLIENT -> "El reconocedor se interrumpió." to true
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
-                    "Falta el permiso de micrófono." to false
-                SpeechRecognizer.ERROR_NETWORK -> "Sin red para el reconocimiento en línea." to true
-                SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "El reconocimiento tardó demasiado." to true
-                SpeechRecognizer.ERROR_NO_MATCH -> "No entendí lo que dijiste." to true
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "El reconocedor está ocupado." to true
-                SpeechRecognizer.ERROR_SERVER -> "El servidor de voz no respondió." to true
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No se detectó voz." to true
-                else -> "Error de reconocimiento ($error)." to true
-            }
+            cooldownUntil = maxOf(
+                cooldownUntil,
+                SystemClock.elapsedRealtime() + RecognizerErrors.cooldownMillis(error)
+            )
+            releaseRecognizer()
             if (wasActive || error != SpeechRecognizer.ERROR_CLIENT) {
-                listener?.onError(message, recoverable)
+                listener?.onError(RecognizerErrors.describe(error), RecognizerErrors.isRecoverable(error))
             }
         }
 
@@ -167,6 +192,7 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()
                 .orEmpty()
+            releaseRecognizer()
             if (text.isBlank()) {
                 listener?.onError("No entendí lo que dijiste.", true)
             } else {
@@ -183,5 +209,13 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
         }
 
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
+    }
+
+    private companion object {
+        /** Margen mínimo entre dos sesiones de micrófono seguidas. */
+        const val MIN_SESSION_GAP_MS = 400L
+
+        /** Tiempo para que el servicio entregue el último callback antes de liberar. */
+        const val RELEASE_DELAY_MS = 400L
     }
 }
