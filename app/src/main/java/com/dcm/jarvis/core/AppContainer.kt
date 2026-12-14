@@ -84,6 +84,7 @@ class AppContainer(context: Context) {
             audioFocus = audioFocus,
             micMeter = micMeter,
             screen = screenAwakener,
+            mediaSessions = mediaSessions,
             scope = scope
         ).also { it.start() }
     }

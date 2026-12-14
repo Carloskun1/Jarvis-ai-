@@ -199,6 +199,7 @@ class AndroidActionManager(
         LocalCommand.StopListening -> LocalActionOutcome("El modo de escucha lo controla JARVIS.", false)
 
         LocalCommand.Unknown -> LocalActionOutcome("", false)
+        is LocalCommand.Clarify -> LocalActionOutcome("", false)
     }
 
     /**

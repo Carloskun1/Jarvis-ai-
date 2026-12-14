@@ -41,6 +41,10 @@ data class JarvisSettings(
     val mediaVoiceControl: Boolean = true,
     val wakeInstantAck: Boolean = true,
     val wakeScreenOnActivation: Boolean = false,
+    /** Silencio (ms) que cierra la frase dictada. Menos = responde antes. */
+    val endOfSpeechSilenceMillis: Int = 900,
+    /** Tras responder, sigue escuchando sin repetir «Jarvis». */
+    val continuousConversation: Boolean = true,
     val saveHistory: Boolean = true,
     val hasOpenAiKey: Boolean = false,
     val hasGeminiKey: Boolean = false
@@ -87,6 +91,8 @@ class SettingsRepository(private val context: Context) {
             mediaVoiceControl = prefs[Keys.MEDIA_VOICE] ?: true,
             wakeInstantAck = prefs[Keys.WAKE_INSTANT_ACK] ?: true,
             wakeScreenOnActivation = prefs[Keys.WAKE_SCREEN_ON] ?: false,
+            endOfSpeechSilenceMillis = prefs[Keys.END_OF_SPEECH_SILENCE] ?: 900,
+            continuousConversation = prefs[Keys.CONTINUOUS_CONVERSATION] ?: true,
             saveHistory = prefs[Keys.SAVE_HISTORY] ?: true,
             hasOpenAiKey = prefs[Keys.HAS_OPENAI_KEY] ?: false,
             hasGeminiKey = prefs[Keys.HAS_GEMINI_KEY] ?: false
@@ -148,6 +154,11 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setWakeScreenOnActivation(value: Boolean) = edit { it[Keys.WAKE_SCREEN_ON] = value }
 
+    suspend fun setEndOfSpeechSilence(value: Int) =
+        edit { it[Keys.END_OF_SPEECH_SILENCE] = value.coerceIn(400, 2_500) }
+
+    suspend fun setContinuousConversation(value: Boolean) = edit { it[Keys.CONTINUOUS_CONVERSATION] = value }
+
     suspend fun setHasKey(provider: AiProviderId, present: Boolean) = edit {
         when (provider) {
             AiProviderId.GEMINI -> it[Keys.HAS_GEMINI_KEY] = present
@@ -185,6 +196,8 @@ class SettingsRepository(private val context: Context) {
         val MEDIA_VOICE = booleanPreferencesKey("media_voice_control")
         val WAKE_INSTANT_ACK = booleanPreferencesKey("wake_instant_ack")
         val WAKE_SCREEN_ON = booleanPreferencesKey("wake_screen_on")
+        val END_OF_SPEECH_SILENCE = intPreferencesKey("end_of_speech_silence")
+        val CONTINUOUS_CONVERSATION = booleanPreferencesKey("continuous_conversation")
         val SAVE_HISTORY = booleanPreferencesKey("save_history")
         val HAS_OPENAI_KEY = booleanPreferencesKey("has_openai_key")
         val HAS_GEMINI_KEY = booleanPreferencesKey("has_gemini_key")

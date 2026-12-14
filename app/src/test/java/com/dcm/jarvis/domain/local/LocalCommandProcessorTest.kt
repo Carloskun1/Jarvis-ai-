@@ -126,4 +126,58 @@ class LocalCommandProcessorTest {
     fun `meaningful battery and connection commands are not swallowed by app opening`() {
         assertEquals(LocalCommand.BatteryStatus, LocalCommandProcessor.process("abre los ajustes y dime la batería"))
     }
+
+    // --- Intenciones naturales (DCM JARVIS LOCAL 3.0) --------------------------
+
+    @Test
+    fun `different ways of asking for the next song share one intent`() {
+        assertEquals(LocalCommand.NextTrack, LocalCommandProcessor.process("Jarvis, quiero escuchar otra canción"))
+        assertEquals(
+            LocalCommand.NextTrack,
+            LocalCommandProcessor.process("Jarvis, estoy cansado de esta canción, pasa a la siguiente")
+        )
+        assertEquals(LocalCommand.NextTrack, LocalCommandProcessor.process("Jarvis, pon la siguiente"))
+    }
+
+    @Test
+    fun `natural media verbs stop pause and resume the player`() {
+        assertEquals(LocalCommand.StopMusic, LocalCommandProcessor.process("Jarvis, deja de reproducir música"))
+        assertEquals(LocalCommand.StopMusic, LocalCommandProcessor.process("Jarvis, detén la música"))
+        assertEquals(LocalCommand.PauseMusic, LocalCommandProcessor.process("Jarvis, pausa la música"))
+        assertEquals(LocalCommand.ResumeMusic, LocalCommandProcessor.process("Jarvis, reanuda la música"))
+        assertEquals(LocalCommand.ResumeMusic, LocalCommandProcessor.process("Jarvis, vuelve a poner la canción"))
+    }
+
+    @Test
+    fun `volume requests understand softeners and maximum`() {
+        assertEquals(LocalCommand.AdjustVolume(raise = false), LocalCommandProcessor.process("Jarvis, baja un poquito el volumen"))
+        assertEquals(LocalCommand.MaxVolume, LocalCommandProcessor.process("Jarvis, sube el volumen al máximo"))
+        assertEquals(LocalCommand.RestoreVolume, LocalCommandProcessor.process("Jarvis, restaura el volumen"))
+    }
+
+    @Test
+    fun `everyday app names resolve to a real app`() {
+        assertEquals(LocalCommand.OpenApp("mensajes"), LocalCommandProcessor.process("Jarvis, abre mi aplicación de mensajes"))
+        assertEquals(LocalCommand.OpenApp("gmail"), LocalCommandProcessor.process("Jarvis, abre la aplicación de correo"))
+    }
+
+    @Test
+    fun `doubtful media request asks for clarification instead of guessing`() {
+        val result = LocalCommandProcessor.process("Jarvis, haz algo con la música")
+        assertTrue("Se esperaba una aclaración, llegó $result", result is LocalCommand.Clarify)
+    }
+
+    @Test
+    fun `recognizer spelling mistakes still reach the intent`() {
+        assertEquals(LocalCommand.NextTrack, LocalCommandProcessor.process("Jarvis, pon la siguente cansion"))
+        assertEquals(LocalCommand.AdjustVolume(raise = false), LocalCommandProcessor.process("Jarvis, baja el bolumen"))
+    }
+
+    @Test
+    fun `the spoken greeting is not mistaken for a command`() {
+        assertTrue(IntentText.isAckEcho("a sus ordenes", "A sus órdenes"))
+        assertTrue(IntentText.isAckEcho("A sus órdenes", "A sus órdenes"))
+        assertFalse(IntentText.isAckEcho("pausa la música", "A sus órdenes"))
+        assertFalse(IntentText.isAckEcho("siguiente", "A sus órdenes"))
+    }
 }

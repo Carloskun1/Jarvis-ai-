@@ -19,8 +19,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -37,6 +39,12 @@ class JarvisForegroundService : Service() {
         const val ACTION_START = "com.dcm.jarvis.action.START"
         const val ACTION_STOP = "com.dcm.jarvis.action.STOP"
         private const val WAKE_LOCK_TAG = "DCM:JarvisWakeWord"
+        private const val SERVICE_WATCHDOG_INTERVAL_MS = 60_000L
+
+        /** Para que el diagnóstico sepa si el servicio está vivo de verdad. */
+        @Volatile
+        var running: Boolean = false
+            private set
     }
 
     private val container get() = (application as JarvisApplication).container
@@ -44,6 +52,7 @@ class JarvisForegroundService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var statusJob: Job? = null
+    private var watchdogJob: Job? = null
     private var screenReceiver: BroadcastReceiver? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -82,7 +91,9 @@ class JarvisForegroundService : Service() {
         acquireWakeLock()
         container.engine.startWakeListening()
         observeEngine()
+        startWatchdog()
         registerScreenReceiver()
+        running = true
         return START_STICKY
     }
 
@@ -123,9 +134,42 @@ class JarvisForegroundService : Service() {
                 .map { it.state to it.detail }
                 .distinctUntilChanged()
                 .collect { (state, detail) ->
-                    if (state == WakeEngineState.LISTENING) acquireWakeLock() else releaseWakeLock()
+                    if (state == WakeEngineState.LISTENING || state == WakeEngineState.STARTING) {
+                        acquireWakeLock()
+                    } else if (state != WakeEngineState.DOWNLOADING) {
+                        releaseWakeLock()
+                    }
+                    if (state == WakeEngineState.MIC_ERROR) {
+                        container.engine.recordServiceError("Servicio: $detail")
+                    }
                     JarvisNotifications.update(this@JarvisForegroundService, state, detail)
                 }
+        }
+    }
+
+    /**
+     * Red de seguridad: si Samsung u otra rom matan el hilo de audio sin
+     * cambiar el estado, el servicio lo reintenta. El motor ya tiene su propio
+     * vigilante; este cubre el caso en que el proceso quedó dormido.
+     */
+    private fun startWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = serviceScope.launch {
+            while (isActive) {
+                delay(SERVICE_WATCHDOG_INTERVAL_MS)
+                val engineState = container.wakeEngine.state.value
+                val requested = container.engine.state.value.wakeRequested
+                val awake = engineState.state == WakeEngineState.LISTENING ||
+                    engineState.state == WakeEngineState.STARTING ||
+                    engineState.state == WakeEngineState.DOWNLOADING
+                if (requested && !awake) {
+                    acquireWakeLock()
+                    container.engine.recordServiceError(
+                        "Servicio: motor detenido (${engineState.state}); reiniciando escucha"
+                    )
+                    runCatching { container.engine.startWakeListening() }
+                }
+            }
         }
     }
 
@@ -144,6 +188,7 @@ class JarvisForegroundService : Service() {
     }
 
     private fun stopListening() {
+        running = false
         container.engine.stopWakeListening()
         serviceScope.launch { container.settingsRepository.setWakeWordEnabled(false) }
         releaseWakeLock()
@@ -152,7 +197,9 @@ class JarvisForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        running = false
         statusJob?.cancel()
+        watchdogJob?.cancel()
         unregisterScreenReceiver()
         releaseWakeLock()
         container.engine.stopWakeListening()

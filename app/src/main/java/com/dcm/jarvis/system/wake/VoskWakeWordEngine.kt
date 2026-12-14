@@ -8,6 +8,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import com.dcm.jarvis.system.audio.VoiceCaptureEffects
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -89,6 +90,7 @@ class VoskWakeWordEngine(
         var model: Model? = null
         var recognizer: Recognizer? = null
         var record: AudioRecord? = null
+        var effects: VoiceCaptureEffects? = null
         try {
             LibVosk.setLogLevel(LogLevel.WARNINGS)
             publish(WakeEngineState.STARTING, "Cargando el modelo de voz…", sensitivity)
@@ -98,8 +100,16 @@ class VoskWakeWordEngine(
                 publish(WakeEngineState.MIC_ERROR, "El micrófono está ocupado o no disponible", sensitivity)
                 return@withLock
             }
+            // Cancelación de eco y supresión de ruido: imprescindibles para
+            // oír «Jarvis» con música sonando en el altavoz.
+            effects = VoiceCaptureEffects.attach(record)
             record.startRecording()
-            publish(WakeEngineState.LISTENING, "Di «Jarvis» para despertarme", sensitivity)
+            publish(
+                WakeEngineState.LISTENING,
+                "Di «Jarvis» para despertarme",
+                sensitivity,
+                effects.summary
+            )
 
             val buffer = ShortArray(BUFFER_FRAMES)
             var lastWakeAt = 0L
@@ -125,6 +135,7 @@ class VoskWakeWordEngine(
                 )
             }
         } finally {
+            runCatching { effects?.close() }
             runCatching { record?.stop() }
             runCatching { record?.release() }
             runCatching { recognizer?.close() }
@@ -197,12 +208,19 @@ class VoskWakeWordEngine(
             android.Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
 
-    private fun publish(state: WakeEngineState, detail: String, sensitivity: Float = _state.value.sensitivity) {
+    private fun publish(
+        state: WakeEngineState,
+        detail: String,
+        sensitivity: Float = _state.value.sensitivity,
+        audioPath: String = _state.value.audioPath
+    ) {
         _state.value = WakeEngineSnapshot(
             state = state,
             engineName = _state.value.engineName,
             detail = detail,
-            sensitivity = sensitivity
+            sensitivity = sensitivity,
+            audioPath = audioPath,
+            microphoneOpen = state == WakeEngineState.LISTENING
         )
     }
 

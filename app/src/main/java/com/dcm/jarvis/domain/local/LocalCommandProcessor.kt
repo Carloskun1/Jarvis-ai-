@@ -8,15 +8,7 @@ package com.dcm.jarvis.domain.local
  */
 object LocalCommandProcessor {
 
-    fun normalize(text: String): String = text.lowercase()
-        .replace(Regex("[áàä]"), "a")
-        .replace(Regex("[éèë]"), "e")
-        .replace(Regex("[íìï]"), "i")
-        .replace(Regex("[óòö]"), "o")
-        .replace(Regex("[úùü]"), "u")
-        .replace(Regex("[¿?¡!.,;:()\"']"), " ")
-        .replace(Regex("\\s+"), " ")
-        .trim()
+    fun normalize(text: String): String = IntentText.normalize(text)
 
     fun stripWakeWord(text: String): String {
         val trimmed = text.trim()
@@ -26,6 +18,12 @@ object LocalCommandProcessor {
     fun process(raw: String): LocalCommand {
         val text = normalize(stripWakeWord(raw))
         if (text.isBlank()) return LocalCommand.Unknown
+
+        // --- Intenciones naturales ---------------------------------------------
+        // Se interpreta por intención (verbo + objeto con sinónimos) antes de las
+        // reglas rígidas: «pasa a la siguiente», «deja de reproducir música» o
+        // «vuelve a poner la canción» ya no dependen de una frase exacta.
+        LocalIntentEngine.match(text)?.let { return it.command }
 
         // --- Multimedia ---------------------------------------------------------
         // Se resuelve primero porque la pausa y la parada comparten verbos con
@@ -184,7 +182,7 @@ object LocalCommandProcessor {
         }
 
         Regex("^(abre|abrir|lanza|lanzar|inicia|iniciar|ejecuta|ejecutar|entra a|entrar a)\\s+(la\\s+)?(app\\s+)?(.+)$").find(text)?.let { match ->
-            val app = match.groupValues[4].trim()
+            val app = IntentText.canonicalApp(match.groupValues[4].trim())
             if (app.isNotBlank() && !app.startsWith("camara") && !app.startsWith("ajustes del")) {
                 return LocalCommand.OpenApp(app)
             }

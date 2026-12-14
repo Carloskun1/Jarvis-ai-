@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.BatteryManager
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import androidx.core.content.ContextCompat
@@ -20,6 +21,7 @@ import com.dcm.jarvis.domain.ai.AiRepository
 import com.dcm.jarvis.domain.ai.ChatRole
 import com.dcm.jarvis.domain.ai.ChatTurn
 import com.dcm.jarvis.domain.ai.NetworkUtils
+import com.dcm.jarvis.domain.local.IntentText
 import com.dcm.jarvis.domain.local.LocalCommand
 import com.dcm.jarvis.domain.local.LocalCommandProcessor
 import com.dcm.jarvis.domain.local.VoiceResponseEngine
@@ -32,6 +34,8 @@ import com.dcm.jarvis.system.speech.TtsManager
 import com.dcm.jarvis.system.audio.AudioFocusController
 import com.dcm.jarvis.system.audio.MicLevelMeter
 import com.dcm.jarvis.system.service.ForegroundServiceController
+import com.dcm.jarvis.system.service.JarvisForegroundService
+import com.dcm.jarvis.system.media.MediaSessionController
 import com.dcm.jarvis.system.wake.WakeEngineState
 import com.dcm.jarvis.system.wake.WakeWordEngine
 import kotlinx.coroutines.CancellationException
@@ -46,10 +50,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Date
 import java.util.Locale
 
 data class ChatMessageUi(
@@ -75,6 +82,7 @@ sealed interface UiEvent {
 
 data class AssistantUiState(
     val phase: AssistantPhase = AssistantPhase.IDLE,
+    val conversationPhase: ConversationPhase = ConversationPhase.IDLE,
     val statusDetail: String = "Sistema listo",
     val amplitude: Float = 0f,
     val transcript: String = "",
@@ -96,7 +104,11 @@ data class AssistantUiState(
     val micLevel: Float = 0f,
     val micTestResult: String? = null,
     val localMode: Boolean = true,
-    val onDeviceRecognitionAvailable: Boolean = false
+    val onDeviceRecognitionAvailable: Boolean = false,
+    /** Tiempos medidos, en milisegundos; -1 significa «aún sin medir». */
+    val wakeToAckMs: Long = -1,
+    val speechEndToProcessMs: Long = -1,
+    val processToSpeechMs: Long = -1
 )
 
 /**
@@ -118,11 +130,21 @@ class AssistantEngine(
     private val audioFocus: AudioFocusController,
     private val micMeter: MicLevelMeter,
     private val screen: ScreenAwakener,
+    private val mediaSessions: MediaSessionController,
     private val scope: CoroutineScope
 ) {
 
     private companion object {
         const val SYSTEM_PROMPT_VERSION = 1
+
+        /** Tiempo en el que el micrófono puede oír el propio saludo. */
+        const val ACK_ECHO_WINDOW_MS = 2_500L
+
+        /** Órdenes seguidas sin repetir «Jarvis» antes de volver a la palabra clave. */
+        const val MAX_FOLLOW_UP_TURNS = 3
+
+        /** Cada cuánto se comprueba que el micrófono sigue vivo. */
+        const val WATCHDOG_INTERVAL_MS = 20_000L
     }
 
     private val _state = MutableStateFlow(AssistantUiState())
@@ -143,9 +165,26 @@ class AssistantEngine(
     /** Escucha por palabra clave pedida por el usuario (ajustes o servicio). */
     @Volatile
     private var wakeRequested = false
-    private var wakeAckPending = false
     private var wakeCapture = false
     private var autoStartChecked = false
+
+    /** Texto del saludo que puede colarse por el micrófono mientras suena. */
+    private var ackEcho: String? = null
+    private var ackEchoUntil = 0L
+
+    /** Marcas de tiempo reales para medir la latencia del ciclo de voz. */
+    private var conversationStartAt = 0L
+    private var speechEndAt = 0L
+    private var turnStartedAt = 0L
+
+    /** Vigila que el micrófono siga vivo con la pantalla apagada. */
+    private var watchdogJob: Job? = null
+
+    /** Turnos seguidos sin repetir la palabra clave. */
+    private var followUpTurns = 0
+
+    /** Errores recientes con hora, para el panel de diagnóstico. */
+    private val diagnosticLog = mutableListOf<String>()
 
     /** Pantalla apagada: lo informa el servicio en primer plano. */
     @Volatile
@@ -166,18 +205,30 @@ class AssistantEngine(
         }
         tts.onSpeakingChanged = { speaking ->
             if (speaking) {
-                update { it.copy(phase = AssistantPhase.SPEAKING) }
-            } else if (wakeAckPending) {
-                wakeAckPending = false
-                beginWakeCapture()
+                update {
+                    it.copy(
+                        phase = if (wakeCapture) AssistantPhase.LISTENING else AssistantPhase.SPEAKING,
+                        conversationPhase = when {
+                            wakeCapture && it.conversationPhase == ConversationPhase.GREETING -> ConversationPhase.GREETING
+                            wakeCapture -> ConversationPhase.LISTENING
+                            else -> ConversationPhase.SPEAKING
+                        },
+                        statusDetail = if (wakeCapture) "Escuchando tu orden" else ConversationPhase.SPEAKING.label
+                    )
+                }
             } else if (waitingForTts) {
                 waitingForTts = false
                 onSpeechFinished()
+            } else if (wakeCapture) {
+                // El saludo ya terminó; el micrófono lleva abierto desde el principio.
+                setConversation(ConversationPhase.LISTENING)
             }
         }
         tts.onError = { message ->
-            wakeAckPending = false
             waitingForTts = false
+            ackEcho = null
+            ackEchoUntil = 0L
+            recordError("TTS: $message")
             update { it.copy(phase = AssistantPhase.IDLE, statusDetail = message) }
             resumeListeningAfterReply()
         }
@@ -212,12 +263,16 @@ class AssistantEngine(
         }
         scope.launch {
             wake.state.collect { snapshot ->
+                val previous = _state.value.wakeState
                 update {
                     it.copy(
                         wakeState = snapshot.state,
                         wakeDetail = snapshot.detail,
                         wakeSensitivity = snapshot.sensitivity
                     )
+                }
+                if (previous != snapshot.state && snapshot.state == WakeEngineState.MIC_ERROR) {
+                    recordError("Micrófono: ${snapshot.detail}")
                 }
             }
         }
@@ -288,7 +343,12 @@ class AssistantEngine(
                 listeningMode = if (continuous) ListeningMode.CONTINUOUS else ListeningMode.ONCE
             )
         }
-        speech.start(settings.recognizerLocale, settings.preferOfflineRecognition, speechListener)
+        speech.start(
+            settings.recognizerLocale,
+            settings.preferOfflineRecognition,
+            settings.endOfSpeechSilenceMillis.toLong(),
+            speechListener
+        )
     }
 
     fun stopListening() {
@@ -333,7 +393,8 @@ class AssistantEngine(
         }
         tts.stop()
         waitingForTts = false
-        wakeAckPending = false
+        ackEcho = null
+        ackEchoUntil = 0L
         update {
             it.copy(
                 wakeRequested = true,
@@ -344,6 +405,7 @@ class AssistantEngine(
             )
         }
         wake.start(settings.wakeSensitivity)
+        ensureWakeWatchdog()
         return true
     }
 
@@ -358,16 +420,17 @@ class AssistantEngine(
         restartJob?.cancel()
         tts.stop()
         waitingForTts = false
-        wakeAckPending = false
+        ackEcho = null
+        ackEchoUntil = 0L
         update { it.copy(wakeRequested = true, statusDetail = "Preparando el motor local…") }
         wake.retry()
+        ensureWakeWatchdog()
         return true
     }
 
     fun stopWakeListening() {
         wakeRequested = false
         wakeCapture = false
-        wakeAckPending = false
         restartJob?.cancel()
         wake.stop()
         audioFocus.release()
@@ -405,7 +468,8 @@ class AssistantEngine(
         }
         tts.stop()
         waitingForTts = false
-        wakeAckPending = false
+        ackEcho = null
+        ackEchoUntil = 0L
         update {
             it.copy(
                 micTestActive = true,
@@ -461,13 +525,19 @@ class AssistantEngine(
             scheduleWakeRestart()
             return
         }
-        wakeAckPending = false
+        ackEcho = null
+        ackEchoUntil = 0L
         waitingForTts = false
         tts.stop()
         // El micrófono pasa del motor de palabra clave al reconocedor de voz.
         wake.stop()
         audioFocus.holdForWake(settings.duckMediaWhileListening)
         wakeCapture = true
+        followUpTurns = 0
+        conversationStartAt = SystemClock.elapsedRealtime()
+        speechEndAt = 0L
+        ackEcho = null
+        ackEchoUntil = 0L
         // Respuesta inmediata: confirma la activación al instante sin encender
         // la pantalla; la voz llega en cuanto el motor de voz está listo.
         if (settings.wakeInstantAck) pulseFeedback()
@@ -475,53 +545,67 @@ class AssistantEngine(
         update {
             it.copy(
                 phase = AssistantPhase.LISTENING,
+                conversationPhase = ConversationPhase.GREETING,
                 statusDetail = "Te escucho",
                 transcript = "",
                 amplitude = 0f,
                 error = null
             )
         }
+
         val ack = settings.wakeResponse.trim()
         val canSpeakAck = ack.isNotEmpty() && settings.speakReplies && tts.isReady
-        if (!canSpeakAck) {
-            beginWakeCapture()
-            return
+        if (canSpeakAck) {
+            ackEcho = ack
+            ackEchoUntil = SystemClock.elapsedRealtime() + ACK_ECHO_WINDOW_MS
         }
-        wakeAckPending = true
-        val started = tts.speak(ack, settings.ttsRate, settings.ttsPitch, settings.ttsVoice)
-        if (!started) {
-            wakeAckPending = false
-            beginWakeCapture()
+
+        // Clave de la mejora: el reconocimiento arranca a la vez que el saludo.
+        // Antes se esperaba a que terminara «A sus órdenes» (y 220 ms más).
+        beginWakeCapture(if (canSpeakAck) ConversationPhase.GREETING else ConversationPhase.LISTENING)
+
+        if (canSpeakAck) {
+            val started = tts.speak(ack, settings.ttsRate, settings.ttsPitch, settings.ttsVoice)
+            if (started) {
+                update { it.copy(wakeToAckMs = SystemClock.elapsedRealtime() - conversationStartAt) }
+            } else {
+                ackEcho = null
+                ackEchoUntil = 0L
+                setConversation(ConversationPhase.LISTENING)
+            }
         }
     }
 
-    private fun beginWakeCapture() {
+    private fun beginWakeCapture(next: ConversationPhase = ConversationPhase.LISTENING) {
         if (!wakeCapture) return
         if (!hasMicPermission()) {
             _events.tryEmit(UiEvent.Message("Falta el permiso de micrófono para escuchar la orden."))
+            recordError("Sin permiso de micrófono al capturar la orden")
             endWakeInteraction()
             return
         }
         restartJob?.cancel()
-        restartJob = scope.launch {
-            delay(220)
-            if (!wakeCapture) return@launch
-            speechActive = true
-            update {
-                it.copy(
-                    phase = AssistantPhase.LISTENING,
-                    statusDetail = "Escuchando tu orden…",
-                    listeningMode = ListeningMode.ONCE,
-                    amplitude = 0f
-                )
-            }
-            speech.start(settings.recognizerLocale, settings.preferOfflineRecognition, speechListener)
+        speechActive = true
+        update {
+            it.copy(
+                phase = AssistantPhase.LISTENING,
+                conversationPhase = next,
+                statusDetail = "Escuchando tu orden…",
+                listeningMode = ListeningMode.ONCE,
+                amplitude = 0f
+            )
         }
+        speech.start(
+            settings.recognizerLocale,
+            settings.preferOfflineRecognition,
+            settings.endOfSpeechSilenceMillis.toLong(),
+            speechListener
+        )
     }
 
     private fun endWakeInteraction() {
         wakeCapture = false
-        wakeAckPending = false
+        followUpTurns = 0
         audioFocus.release()
     }
 
@@ -538,6 +622,14 @@ class AssistantEngine(
             if (!settings.screenOffListening && wakeRequested && !busy) {
                 wake.stop()
                 update { it.copy(phase = AssistantPhase.IDLE, statusDetail = "Escucha pausada: pantalla apagada") }
+            } else if (wakeRequested && !busy) {
+                // La captura no depende de la interfaz: si el sistema se llevó el
+                // micrófono al apagar la pantalla, se vuelve a abrir.
+                ensureWakeWatchdog()
+                recordError("Pantalla apagada: mantengo la escucha")
+                if (_state.value.wakeState != WakeEngineState.LISTENING) {
+                    scheduleWakeRestart(delayMillis = 600)
+                }
             }
         } else if (wakeRequested && !busy) {
             scheduleWakeRestart(delayMillis = 400)
@@ -578,11 +670,43 @@ class AssistantEngine(
                 update {
                     it.copy(
                         phase = AssistantPhase.IDLE,
+                        conversationPhase = ConversationPhase.WAKE_WORD,
                         statusDetail = "Escuchando «Jarvis»",
                         listeningMode = ListeningMode.OFF
                     )
                 }
                 wake.start(settings.wakeSensitivity)
+                ensureWakeWatchdog()
+            }
+        }
+    }
+
+    /**
+     * Vigilancia del micrófono con la pantalla apagada. Samsung y otros
+     * fabricantes suspenden el proceso o matan el hilo de audio sin avisar;
+     * si el motor deja de escuchar y no hay una conversación en curso, se
+     * reintenta y queda registrado en el diagnóstico.
+     */
+    private fun ensureWakeWatchdog() {
+        if (watchdogJob?.isActive == true) return
+        watchdogJob = scope.launch {
+            while (isActive) {
+                delay(WATCHDOG_INTERVAL_MS)
+                if (!wakeRequested) continue
+                val snapshot = _state.value
+                val engaged = wakeCapture || speechActive || snapshot.pending != null || snapshot.busy
+                if (engaged) continue
+                val alive = snapshot.wakeState == WakeEngineState.LISTENING ||
+                    snapshot.wakeState == WakeEngineState.STARTING ||
+                    snapshot.wakeState == WakeEngineState.DOWNLOADING
+                if (!alive) {
+                    recordError("Micrófono sin motor de palabra clave (${snapshot.wakeState}); reintentando")
+                    runCatching { wake.retry() }
+                        .onFailure { failure ->
+                            recordError("Reintento fallido: ${failure.message ?: "sin detalle"}")
+                            runCatching { wake.start(settings.wakeSensitivity) }
+                        }
+                }
             }
         }
     }
@@ -724,6 +848,7 @@ class AssistantEngine(
     private suspend fun handleInput(text: String, fromVoice: Boolean) {
         tts.stop()
         waitingForTts = false
+        turnStartedAt = SystemClock.elapsedRealtime()
         update {
             it.copy(
                 phase = AssistantPhase.THINKING,
@@ -739,6 +864,12 @@ class AssistantEngine(
 
         when (val command = LocalCommandProcessor.process(text)) {
             LocalCommand.Unknown -> respondUnknown(text)
+
+            is LocalCommand.Clarify -> {
+                update { it.copy(phase = AssistantPhase.IDLE, busy = false, statusDetail = "Necesito una aclaración") }
+                appendAssistant(command.question)
+                finishWithSpeech(command.question)
+            }
 
             LocalCommand.StopSpeaking -> {
                 tts.stop()
@@ -781,6 +912,7 @@ class AssistantEngine(
                     }
                     speakInternal("Necesito tu confirmación en la pantalla para continuar.")
                 } else {
+                    setConversation(ConversationPhase.EXECUTING)
                     val result = withContext(Dispatchers.IO) { actions.execute(command) }
                     appendAssistant(result.message, isError = !result.success)
                     result.route?.let { _events.tryEmit(UiEvent.OpenRoute(it)) }
@@ -909,7 +1041,10 @@ class AssistantEngine(
         waitingForTts = true
         val started = tts.speak(clean, settings.ttsRate, settings.ttsPitch, settings.ttsVoice)
         if (started) {
-            update { it.copy(phase = AssistantPhase.SPEAKING, statusDetail = "Respondiendo") }
+            val replyMs = if (turnStartedAt > 0) SystemClock.elapsedRealtime() - turnStartedAt else -1L
+            turnStartedAt = 0L
+            setConversation(ConversationPhase.SPEAKING, "Respondiendo")
+            if (replyMs >= 0) update { it.copy(processToSpeechMs = replyMs) }
         } else {
             waitingForTts = false
             update { it.copy(phase = AssistantPhase.IDLE, statusDetail = "Listo") }
@@ -925,9 +1060,19 @@ class AssistantEngine(
     /**
      * Tras responder: si el usuario tiene la activación por voz encendida,
      * suelta el foco de audio (la música vuelve a su volumen) y regresa al
-     * motor de palabra clave.
+     * motor de palabra clave. Con «conversación continua» el micrófono sigue
+     * abierto para la siguiente orden sin repetir «Jarvis».
      */
     private fun resumeListeningAfterReply() {
+        val followUp = wakeCapture && settings.continuousConversation &&
+            followUpTurns < MAX_FOLLOW_UP_TURNS && _state.value.pending == null
+        if (followUp) {
+            followUpTurns++
+            ackEcho = null
+            ackEchoUntil = 0L
+            beginWakeCapture(ConversationPhase.LISTENING)
+            return
+        }
         endWakeInteraction()
         if (wakeRequested) {
             if (_state.value.pending != null) return
@@ -998,6 +1143,110 @@ class AssistantEngine(
         else -> "Voy a ejecutar esta acción."
     }
 
+    // ------------------------------------------------------------ diagnóstico
+
+    /** Estado real de cada subsistema para el panel de ajustes. */
+    fun diagnostics(): SystemDiagnostics {
+        val state = _state.value
+        val wakeSnapshot = wake.state.value
+        val speechStats = speech.stats()
+        val micGranted = hasMicPermission()
+        val wakeAlive = wakeSnapshot.state == WakeEngineState.LISTENING
+        val serviceRunning = JarvisForegroundService.running
+
+        val audioRecord = when {
+            !micGranted -> "Sin permiso de micrófono"
+            wakeSnapshot.microphoneOpen -> "Abierto · ${wakeSnapshot.audioPath.ifBlank { "sin efectos" }}"
+            speechStats.active -> "Reconocimiento de voz activo"
+            else -> "Cerrado"
+        }
+
+        val rows = listOf(
+            DiagnosticRow(
+                "Palabra clave",
+                "${wakeSnapshot.state.name} · ${wakeSnapshot.engineName}",
+                wakeAlive || !state.wakeRequested
+            ),
+            DiagnosticRow("Micrófono", if (micGranted) "Permiso concedido" else "FALTA el permiso", micGranted),
+            DiagnosticRow(
+                "AudioRecord",
+                audioRecord,
+                micGranted && (wakeSnapshot.microphoneOpen || speechStats.active || !state.wakeRequested)
+            ),
+            DiagnosticRow(
+                "Reconocimiento local",
+                "${speechStats.sessions} sesiones · sin conexión ${if (speechStats.onDevice) "sí" else "no"}" +
+                    (speechStats.lastError?.let { " · último error: $it" } ?: ""),
+                speechStats.lastError == null
+            ),
+            DiagnosticRow(
+                "VAD / fin de frase",
+                "${speechStats.silenceMillis} ms de silencio configurados",
+                speechStats.silenceMillis >= 400
+            ),
+            DiagnosticRow(
+                "Servicio en primer plano",
+                if (serviceRunning) "Activo" else "Detenido",
+                serviceRunning || !state.wakeRequested
+            ),
+            DiagnosticRow(
+                "Pantalla apagada",
+                if (screenOff) {
+                    if (settings.screenOffListening) "Apagada · sigo escuchando" else "Apagada · escucha pausada"
+                } else {
+                    if (settings.screenOffListening) "Encendida · escucharé al apagarla"
+                    else "Encendida · no escucharé al apagarla"
+                },
+                !screenOff || settings.screenOffListening
+            ),
+            DiagnosticRow(
+                "Audio multimedia",
+                "${mediaSessions.activeSummary()} · foco ${if (audioFocus.isHolding) "atenuado" else "libre"}",
+                true
+            ),
+            DiagnosticRow("Modelo local", wakeSnapshot.detail, wakeAlive || !state.wakeRequested),
+            DiagnosticRow("Fase de conversación", state.conversationPhase.label, true)
+        )
+
+        val timings = listOf(
+            DiagnosticRow("Saludo tras «Jarvis»", formatMs(state.wakeToAckMs), state.wakeToAckMs in 0..300),
+            DiagnosticRow("Fin de voz → orden", formatMs(state.speechEndToProcessMs), state.speechEndToProcessMs in 0..1_500),
+            DiagnosticRow("Orden → primera voz", formatMs(state.processToSpeechMs), state.processToSpeechMs in 0..2_000)
+        )
+
+        val errors = synchronized(diagnosticLog) { diagnosticLog.toList() }
+        return SystemDiagnostics(
+            phase = state.conversationPhase.label,
+            rows = rows,
+            timings = timings,
+            errors = errors
+        )
+    }
+
+    /** Prueba automática: comprueba cada pieza y devuelve el informe tal cual. */
+    suspend fun runSelfTest(): String {
+        val wakeSnapshot = wake.state.value
+        val speechStats = speech.stats()
+        val checks = buildList {
+            add(if (hasMicPermission()) "Micrófono: permiso concedido" else "Micrófono: FALTA el permiso")
+            add(if (tts.isReady) "Voz: motor listo" else "Voz: motor no disponible")
+            add(if (speech.isAvailable) "Reconocimiento: disponible" else "Reconocimiento: no disponible")
+            add(
+                if (speech.isOnDeviceAvailable) "Reconocimiento sin conexión: disponible"
+                else "Reconocimiento sin conexión: no disponible"
+            )
+            add("Palabra clave: ${wakeSnapshot.state.name} (${wakeSnapshot.detail})")
+            add("Fin de frase: ${settings.endOfSpeechSilenceMillis} ms")
+            add("Sesiones de voz: ${speechStats.sessions}")
+            add("Servicio en primer plano: ${if (JarvisForegroundService.running) "activo" else "detenido"}")
+            add("Multimedia: ${mediaSessions.activeSummary()}")
+        }
+        recordError("Prueba automática del sistema")
+        return checks.joinToString("\n")
+    }
+
+    private fun formatMs(value: Long): String = if (value < 0) "sin medir" else "$value ms"
+
     private fun hasMicPermission(): Boolean = ContextCompat.checkSelfPermission(
         context, Manifest.permission.RECORD_AUDIO
     ) == PackageManager.PERMISSION_GRANTED
@@ -1031,28 +1280,59 @@ class AssistantEngine(
         }
 
         override fun onPartialResult(text: String) {
+            if (isAckEcho(text)) return
             update { it.copy(transcript = text) }
         }
 
         override fun onEndOfSpeech() {
-            update { it.copy(statusDetail = "Fin de voz detectado") }
+            speechEndAt = SystemClock.elapsedRealtime()
+            update {
+                it.copy(
+                    conversationPhase = ConversationPhase.PROCESSING,
+                    phase = AssistantPhase.THINKING,
+                    statusDetail = "Fin de voz: preparando la orden"
+                )
+            }
         }
 
         override fun onFinalResult(text: String) {
             speechActive = false
-            update { it.copy(amplitude = 0f, transcript = text) }
+            if (wakeCapture && isAckEcho(text)) {
+                // El micrófono oyó el propio «A sus órdenes»: no es una orden.
+                ackEcho = null
+                ackEchoUntil = 0L
+                update { it.copy(transcript = "", amplitude = 0f) }
+                beginWakeCapture(ConversationPhase.LISTENING)
+                return
+            }
+            val recognizedAt = SystemClock.elapsedRealtime()
+            val latency = if (speechEndAt > 0) recognizedAt - speechEndAt else -1L
+            ackEcho = null
+            ackEchoUntil = 0L
+            update {
+                it.copy(
+                    amplitude = 0f,
+                    transcript = text,
+                    conversationPhase = ConversationPhase.PROCESSING,
+                    phase = AssistantPhase.THINKING,
+                    statusDetail = ConversationPhase.PROCESSING.label,
+                    speechEndToProcessMs = if (latency >= 0) latency else it.speechEndToProcessMs
+                )
+            }
             generationJob?.cancel()
             generationJob = launchSafe { handleInput(text, fromVoice = true) }
         }
 
         override fun onError(message: String, recoverable: Boolean) {
             speechActive = false
+            recordError(message)
             val continuous = _state.value.listeningMode == ListeningMode.CONTINUOUS
             val wakeInteraction = wakeCapture
             update {
                 it.copy(
                     amplitude = 0f,
                     phase = if (recoverable) AssistantPhase.IDLE else AssistantPhase.ERROR,
+                    conversationPhase = ConversationPhase.IDLE,
                     statusDetail = message,
                     error = if (!recoverable) message else null
                 )
@@ -1067,7 +1347,7 @@ class AssistantEngine(
             if (continuous && recoverable && settings.continuousListening) {
                 restartJob?.cancel()
                 restartJob = scope.launch {
-                    delay(1200)
+                    delay(1_200)
                     if (_state.value.listeningMode == ListeningMode.CONTINUOUS) startListening(continuous = true)
                 }
             } else {
@@ -1076,4 +1356,25 @@ class AssistantEngine(
             if (!recoverable) _events.tryEmit(UiEvent.Message(message))
         }
     }
+
+    private fun isAckEcho(text: String): Boolean {
+        val expected = ackEcho ?: return false
+        if (SystemClock.elapsedRealtime() > ackEchoUntil) return false
+        return IntentText.isAckEcho(text, expected)
+    }
+
+    private fun setConversation(next: ConversationPhase, detail: String = next.label) {
+        update { it.copy(conversationPhase = next, phase = next.uiPhase, statusDetail = detail) }
+    }
+
+    private fun recordError(message: String) {
+        val stamp = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        synchronized(diagnosticLog) {
+            diagnosticLog.add("$stamp · $message")
+            while (diagnosticLog.size > 12) diagnosticLog.removeAt(0)
+        }
+    }
+
+    /** Lo usa el servicio en primer plano cuando detecta que el motor cayó. */
+    fun recordServiceError(message: String) = recordError(message)
 }

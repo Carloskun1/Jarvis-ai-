@@ -20,7 +20,10 @@ data class WakeEngineSnapshot(
     val state: WakeEngineState = WakeEngineState.STOPPED,
     val engineName: String = "Vosk (local)",
     val detail: String = "Escucha por palabra clave desactivada",
-    val sensitivity: Float = DEFAULT_SENSITIVITY
+    val sensitivity: Float = DEFAULT_SENSITIVITY,
+    /** Procesado real del micrófono: AEC, NS, AGC… vacío si aún no se abrió. */
+    val audioPath: String = "",
+    val microphoneOpen: Boolean = false
 ) {
     val isListening: Boolean get() = state == WakeEngineState.LISTENING
     val isStarting: Boolean get() = state == WakeEngineState.STARTING

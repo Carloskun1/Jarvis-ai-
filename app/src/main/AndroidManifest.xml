@@ -14,6 +14,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Imprescindible para que el procesador no duerma el micrófono con la pantalla apagada. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Control del volumen multimedia: subir, silenciar y restaurar. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />

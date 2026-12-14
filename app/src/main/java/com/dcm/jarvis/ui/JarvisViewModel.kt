@@ -11,6 +11,7 @@ import com.dcm.jarvis.JarvisApplication
 import com.dcm.jarvis.data.prefs.JarvisSettings
 import com.dcm.jarvis.domain.ai.AiProviderId
 import com.dcm.jarvis.domain.assistant.AssistantUiState
+import com.dcm.jarvis.domain.assistant.SystemDiagnostics
 import com.dcm.jarvis.domain.assistant.UiEvent
 import com.dcm.jarvis.system.device.ImageEncoder
 import com.dcm.jarvis.system.device.PlaceFix
@@ -117,6 +118,33 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setContinuousListening(value: Boolean) =
         viewModelScope.launch { container.settingsRepository.setContinuousListening(value) }
+
+    fun setEndOfSpeechSilence(value: Int) =
+        viewModelScope.launch { container.settingsRepository.setEndOfSpeechSilence(value) }
+
+    fun setContinuousConversation(value: Boolean) =
+        viewModelScope.launch { container.settingsRepository.setContinuousConversation(value) }
+
+    // ------------------------------------------------------------ diagnóstico
+
+    val diagnostics = MutableStateFlow<SystemDiagnostics?>(null)
+    val selfTestRunning = MutableStateFlow(false)
+    val selfTestReport = MutableStateFlow<String?>(null)
+
+    /** Lee el estado real de cada subsistema de voz, sin caché. */
+    fun refreshDiagnostics() {
+        diagnostics.value = engine.diagnostics()
+    }
+
+    fun runSelfTest() {
+        if (selfTestRunning.value) return
+        viewModelScope.launch {
+            selfTestRunning.value = true
+            selfTestReport.value = withContext(Dispatchers.Default) { engine.runSelfTest() }
+            selfTestRunning.value = false
+            refreshDiagnostics()
+        }
+    }
 
     fun setWakeEnabled(enabled: Boolean) {
         viewModelScope.launch {

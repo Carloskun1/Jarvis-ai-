@@ -86,6 +86,12 @@ sealed interface LocalCommand {
 
     data object NewConversation : LocalCommand
 
+    /**
+     * El reconocimiento no basta para ejecutar sin riesgo: JARVIS pregunta
+     * en voz alta en lugar de adivinar la orden.
+     */
+    data class Clarify(val question: String) : LocalCommand
+
     /** Ninguna regla local reconoce la frase: decide el proveedor de IA o el modo local. */
     data object Unknown : LocalCommand
 }

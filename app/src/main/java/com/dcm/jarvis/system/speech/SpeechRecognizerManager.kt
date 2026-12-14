@@ -14,10 +14,11 @@ import java.util.Locale
 
 /**
  * Envoltura de SpeechRecognizer con ciclo de vida controlado y llamadas en el
- * hilo principal (requisito de la API). Cada sesión usa un reconocedor nuevo
- * que se destruye al terminar: reutilizar uno ya cerrado es lo que hace que el
- * servicio de voz conteste «demasiadas peticiones» (error 10). Entre sesiones
- * deja un margen y, si el servicio se saturó, espera lo que indique
+ * hilo principal (requisito de la API). Cuando una sesión termina con
+ * resultados se conserva el reconocedor tibio unos segundos para el siguiente
+ * comando; solo se destruye si hubo error o cancelación, que es lo que provoca
+ * el error 10 («demasiadas peticiones») del servicio de voz. Entre sesiones
+ * deja un margen mínimo y, si el servicio se saturó, espera lo que indique
  * [RecognizerErrors.cooldownMillis].
  *
  * Si el reconocedor sin conexión del dispositivo no arranca, se reintenta con
@@ -38,6 +39,11 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
     private var pendingStart: Runnable? = null
     private var usingOnDevice = false
     private var onDeviceFailed = false
+    private var recognizerOnDevice = false
+    private var warmUntil = 0L
+    private var silenceMillis = DEFAULT_SILENCE_MS
+    private var sessions = 0
+    private var lastError: String? = null
 
     override val isAvailable: Boolean
         get() = SpeechRecognizer.isRecognitionAvailable(context)
@@ -52,10 +58,29 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
     }
 
     override fun start(localeTag: String, preferOffline: Boolean, listener: SpeechRecognitionEngine.Listener) {
+        start(localeTag, preferOffline, DEFAULT_SILENCE_MS, listener)
+    }
+
+    override fun start(
+        localeTag: String,
+        preferOffline: Boolean,
+        endOfSpeechSilenceMillis: Long,
+        listener: SpeechRecognitionEngine.Listener
+    ) {
         this.listener = listener
         this.localeTag = localeTag
+        this.silenceMillis = endOfSpeechSilenceMillis.coerceIn(MIN_SILENCE_MS, MAX_SILENCE_MS)
         handler.post { queueStart(localeTag, preferOffline) }
     }
+
+    override fun stats(): SpeechRecognitionEngine.Stats = SpeechRecognitionEngine.Stats(
+        active = active,
+        onDevice = usingOnDevice,
+        sessions = sessions,
+        silenceMillis = silenceMillis,
+        lastError = lastError,
+        lastStartAtMs = lastStartAt
+    )
 
     private fun queueStart(tag: String, preferOffline: Boolean) {
         pendingStart?.let { handler.removeCallbacks(it) }
@@ -85,12 +110,13 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
         val onDevice = wantOnDevice
         usingOnDevice = onDevice
         if (!onDevice) onDeviceFailed = false
-        val engine = createRecognizer(onDevice)
+        val engine = obtainRecognizer(onDevice)
         if (engine == null) {
             listener?.onError("No pude crear el reconocedor de voz de este teléfono.", false)
             return
         }
         val locale = Locale.forLanguageTag(tag)
+        val silence = silenceMillis
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -99,12 +125,13 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1200L)
-            if (onDevice) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, silence)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, silence * 3 / 4)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, MIN_UTTERANCE_MS)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
         }
         active = true
+        sessions++
         lastStartAt = SystemClock.elapsedRealtime()
         runCatching { engine.startListening(intent) }
             .onFailure {
@@ -127,6 +154,20 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
         }
     }
 
+    /**
+     * Devuelve un reconocedor listo. Si la sesión anterior acabó con resultados
+     * y sigue tibia se reutiliza (arranque casi inmediato); si no, se crea uno.
+     */
+    private fun obtainRecognizer(onDevice: Boolean): SpeechRecognizer? {
+        val now = SystemClock.elapsedRealtime()
+        val current = recognizer
+        if (current != null && recognizerOnDevice == onDevice && now <= warmUntil) {
+            current.setRecognitionListener(recognitionListener)
+            return current
+        }
+        return createRecognizer(onDevice)
+    }
+
     private fun createRecognizer(onDevice: Boolean): SpeechRecognizer? {
         releaseRecognizer()
         val created = runCatching {
@@ -138,13 +179,21 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
         }.getOrNull() ?: return null
         created.setRecognitionListener(recognitionListener)
         recognizer = created
+        recognizerOnDevice = onDevice
         return created
     }
 
-    /** Cierra y libera la sesión actual; nunca se reutiliza para otra. */
+    /** Conserva el reconocedor unos segundos para el siguiente comando. */
+    private fun keepWarm() {
+        if (recognizer != null) warmUntil = SystemClock.elapsedRealtime() + WARM_TTL_MS
+    }
+
+    /** Cierra y libera la sesión actual. */
     private fun releaseRecognizer() {
         val engine = recognizer ?: return
         recognizer = null
+        warmUntil = 0L
+        recognizerOnDevice = false
         runCatching { engine.setRecognitionListener(null) }
         runCatching { engine.destroy() }
     }
@@ -154,7 +203,14 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
         val engine = recognizer
         if (engine != null) {
             if (cancel) runCatching { engine.cancel() } else runCatching { engine.stopListening() }
-            handler.postDelayed({ if (!active) releaseRecognizer() }, RELEASE_DELAY_MS)
+            handler.postDelayed(
+                {
+                    if (!active) {
+                        if (cancel) releaseRecognizer() else keepWarm()
+                    }
+                },
+                RELEASE_DELAY_MS
+            )
         }
     }
 
@@ -198,6 +254,7 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
         override fun onError(error: Int) {
             val wasActive = active
             active = false
+            lastError = RecognizerErrors.describe(error)
             cooldownUntil = maxOf(
                 cooldownUntil,
                 SystemClock.elapsedRealtime() + RecognizerErrors.cooldownMillis(error)
@@ -217,11 +274,12 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
 
         override fun onResults(results: Bundle?) {
             active = false
+            lastError = null
             val text = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()
                 .orEmpty()
-            releaseRecognizer()
+            keepWarm()
             if (text.isBlank()) {
                 listener?.onError("No entendí lo que dijiste.", true)
             } else {
@@ -242,9 +300,20 @@ class SpeechRecognizerManager(private val context: Context) : SpeechRecognitionE
 
     private companion object {
         /** Margen mínimo entre dos sesiones de micrófono seguidas. */
-        const val MIN_SESSION_GAP_MS = 400L
+        const val MIN_SESSION_GAP_MS = 120L
 
         /** Tiempo para que el servicio entregue el último callback antes de liberar. */
-        const val RELEASE_DELAY_MS = 400L
+        const val RELEASE_DELAY_MS = 200L
+
+        /** Cuánto se conserva tibio el reconocedor tras una sesión correcta. */
+        const val WARM_TTL_MS = 30_000L
+
+        /** Silencio por defecto que cierra una frase. */
+        const val DEFAULT_SILENCE_MS = 900L
+        const val MIN_SILENCE_MS = 400L
+        const val MAX_SILENCE_MS = 2_500L
+
+        /** Un comando corto («sube el volumen») no debe esperar más que esto. */
+        const val MIN_UTTERANCE_MS = 250L
     }
 }

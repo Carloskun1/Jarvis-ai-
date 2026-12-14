@@ -31,6 +31,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dcm.jarvis.domain.ai.AiProviderId
+import com.dcm.jarvis.domain.assistant.DiagnosticRow
 import com.dcm.jarvis.system.wake.WakeEngineState
 import com.dcm.jarvis.ui.JarvisViewModel
 import com.dcm.jarvis.ui.components.GlassPanel
@@ -57,6 +59,7 @@ import com.dcm.jarvis.ui.components.SettingRow
 import com.dcm.jarvis.ui.theme.JarvisPalette
 import com.dcm.jarvis.ui.theme.Radii
 import com.dcm.jarvis.ui.theme.Spacing
+import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(
@@ -77,6 +80,14 @@ fun SettingsScreen(
     var contextWindow by remember(settings.contextWindow) { mutableFloatStateOf(settings.contextWindow.toFloat()) }
     var savedNotice by remember { mutableStateOf<String?>(null) }
     var wakeSensitivity by remember(settings.wakeSensitivity) { mutableFloatStateOf(settings.wakeSensitivity) }
+    var endSilenceMs by remember(settings.endOfSpeechSilenceMillis) {
+        mutableFloatStateOf(settings.endOfSpeechSilenceMillis.toFloat())
+    }
+    val diagnostics by viewModel.diagnostics.collectAsState()
+    val selfTestRunning by viewModel.selfTestRunning.collectAsState()
+    val selfTestReport by viewModel.selfTestReport.collectAsState()
+
+    LaunchedEffect(assistant.conversationPhase) { viewModel.refreshDiagnostics() }
 
     Box(
         Modifier
@@ -315,6 +326,39 @@ fun SettingsScreen(
                             checked = settings.continuousListening,
                             onCheckedChange = { viewModel.setContinuousListening(it) }
                         )
+                        Spacer(Modifier.height(Spacing.sm))
+                        SettingRow(
+                            title = "Conversación continua",
+                            description = "Después de responder vuelve a escuchar sin repetir «Jarvis». Se corta con «adiós», «eso es todo» o al pausar el micrófono.",
+                            checked = settings.continuousConversation,
+                            onCheckedChange = { viewModel.setContinuousConversation(it) }
+                        )
+                        Spacer(Modifier.height(Spacing.sm))
+                        Text(
+                            "Fin de frase · ${settings.endOfSpeechSilenceMillis} ms",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = JarvisPalette.TextPrimary
+                        )
+                        Spacer(Modifier.height(Spacing.xs))
+                        Text(
+                            "Silencio que espera antes de dar tu orden por terminada. Menos tiempo procesa antes; más tiempo tolera pausas al hablar.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = JarvisPalette.TextTertiary
+                        )
+                        Slider(
+                            value = endSilenceMs,
+                            onValueChange = { endSilenceMs = it },
+                            onValueChangeFinished = {
+                                viewModel.setEndOfSpeechSilence(endSilenceMs.roundToInt())
+                            },
+                            valueRange = 400f..2500f,
+                            steps = 20,
+                            colors = SliderDefaults.colors(
+                                thumbColor = JarvisPalette.Accent,
+                                activeTrackColor = JarvisPalette.Accent.copy(alpha = 0.8f),
+                                inactiveTrackColor = JarvisPalette.Border
+                            )
+                        )
                     }
                 }
 
@@ -437,6 +481,98 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = JarvisPalette.TextTertiary
                         )
+                    }
+                }
+
+                Spacer(Modifier.height(Spacing.lg))
+                SectionLabel("System diagnostics")
+                GlassPanel(Modifier.fillMaxWidth()) {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (diagnostics?.allOk == true) JarvisPalette.Cyan
+                                        else JarvisPalette.Warning
+                                    )
+                            )
+                            Spacer(Modifier.width(Spacing.xs))
+                            Text(
+                                "DCM JARVIS · SYSTEM DIAGNOSTICS",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = JarvisPalette.Cyan,
+                                letterSpacing = 1.6.sp
+                            )
+                        }
+                        Spacer(Modifier.height(Spacing.xs))
+                        Text(
+                            "Estado leído del teléfono ahora mismo, no una simulación.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = JarvisPalette.TextSecondary
+                        )
+
+                        val report = diagnostics
+                        if (report == null) {
+                            Spacer(Modifier.height(Spacing.sm))
+                            Text(
+                                "Sin lectura todavía: pulsa «Actualizar diagnóstico».",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = JarvisPalette.TextTertiary
+                            )
+                        } else {
+                            Spacer(Modifier.height(Spacing.sm))
+                            InfoRow("Fase", report.phase)
+                            report.rows.forEach { DiagnosticLine(it) }
+                            if (report.timings.isNotEmpty()) {
+                                Spacer(Modifier.height(Spacing.sm))
+                                Text(
+                                    "LATENCIA",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = JarvisPalette.TextTertiary,
+                                    letterSpacing = 1.4.sp
+                                )
+                                Spacer(Modifier.height(Spacing.xs))
+                                report.timings.forEach { DiagnosticLine(it) }
+                            }
+                            if (report.errors.isNotEmpty()) {
+                                Spacer(Modifier.height(Spacing.sm))
+                                Text(
+                                    "ÚLTIMOS EVENTOS",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = JarvisPalette.TextTertiary,
+                                    letterSpacing = 1.4.sp
+                                )
+                                Spacer(Modifier.height(Spacing.xs))
+                                report.errors.takeLast(4).asReversed().forEach { line ->
+                                    Text(
+                                        "· $line",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = JarvisPalette.Warning
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(Spacing.sm))
+                        SecondaryButton("Actualizar diagnóstico", Modifier.fillMaxWidth()) {
+                            viewModel.refreshDiagnostics()
+                        }
+                        Spacer(Modifier.height(Spacing.xs))
+                        SecondaryButton(
+                            if (selfTestRunning) "Probando micrófono y voz…"
+                            else "Prueba automática de voz",
+                            Modifier.fillMaxWidth()
+                        ) { viewModel.runSelfTest() }
+                        selfTestReport?.let { text ->
+                            Spacer(Modifier.height(Spacing.xs))
+                            Text(
+                                text,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = JarvisPalette.TextSecondary
+                            )
+                        }
                     }
                 }
 
@@ -668,6 +804,32 @@ private fun JarvisField(
         shape = RoundedCornerShape(Radii.card),
         colors = fieldColors()
     )
+}
+
+@Composable
+private fun DiagnosticLine(row: DiagnosticRow) {
+    Row(verticalAlignment = Alignment.Top, modifier = Modifier.padding(vertical = Spacing.xxs)) {
+        Box(
+            Modifier
+                .padding(top = 6.dp)
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(if (row.ok) JarvisPalette.Cyan else JarvisPalette.Warning)
+        )
+        Spacer(Modifier.width(Spacing.xs))
+        Column(Modifier.weight(1f)) {
+            Text(
+                row.label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = JarvisPalette.TextPrimary
+            )
+            Text(
+                row.value,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (row.ok) JarvisPalette.TextTertiary else JarvisPalette.Warning
+            )
+        }
+    }
 }
 
 @Composable
